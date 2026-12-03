@@ -7,6 +7,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragE
 
 import type { TripLocation } from "@/components/planning/types";
 import AddExpenseModal from "@/components/budget/AddExpenseModal";
+import TripMembersPanel from "@/components/planning/TripMembersPanel";
 import TripCompanion from "@/components/trip/TripCompanion";
 import TripReviewsPanel from "@/components/trip/TripReviewsPanel";
 import TripWrapUp, { type WrapUpRatings } from "@/components/trip/TripWrapUp";
@@ -125,6 +126,22 @@ function AlbumImage({ tripId, photo, size, className, alt }: {
   // A blob of the member's own album: not something next/image can optimize.
   // eslint-disable-next-line @next/next/no-img-element
   return <img src={src} alt={alt} className={className} />;
+}
+
+/**
+ * Who added a photo, as their profile circle over the album's tile: their photo, else their username's first letter.
+ * Drawn by the page over the tile, so it's never part of the photo itself (downloads and the slideshow are without it).
+ */
+function AddedBy({ photo, member }: { photo: AlbumPhoto; member?: { username?: string; photoUrl?: string | null } }) {
+  const name = member?.username || photo.uploadedByUsername || "";
+  const title = name ? `Added by @${name}` : "Added by someone on the trip";
+  return member?.photoUrl ? (
+    // eslint-disable-next-line @next/next/no-img-element -- profile photos come from any host
+    <img className="wp-avatar wp-album-tile-by" src={member.photoUrl} alt="" title={title} aria-hidden="true"
+      referrerPolicy="no-referrer" />
+  ) : (
+    <span className="wp-avatar wp-album-tile-by" title={title} aria-hidden="true">{(name || "?").charAt(0).toUpperCase()}</span>
+  );
 }
 
 /** The trip's places to tag a photo or entry with: with a day picked, only that day's (and the destinations). */
@@ -342,7 +359,11 @@ function AlbumContent() {
   const [tripReviews, setTripReviews] = useState<TripReviews | null>(null);
   // The wrap-up open: ending the trip early (the owner), finishing its last day, or rating it on its own.
   const [wrapUp, setWrapUp] = useState<"end" | "finish" | "rate" | null>(null);
-  const [downloading, setDownloading] = useState<"album" | "journal" | null>(null);
+  const [downloading, setDownloading] = useState<"album" | "journal" | "memories" | null>(null);
+  // The finished trip's banner download fails beside its button (the tabs' own show under the tabs).
+  const [memoriesError, setMemoriesError] = useState<string | null>(null);
+  // Who's on the trip: inviting and removing people goes on while the trip is on, as while it's planned.
+  const [membersOpen, setMembersOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const counter = useRef(0);
 
@@ -549,14 +570,16 @@ function AlbumContent() {
       setReviews(await getPlaceReviews(tripId));
     }
   }, [tripId, reviews, uid, myFinalEntry]);
-  async function download(what: "album" | "journal") {
+  async function download(what: "album" | "journal" | "memories") {
     if (!tripId) return;
     setDownloading(what);
     setError(null);
+    setMemoriesError(null);
     try {
       await downloadTripMemories(tripId, what);
     } catch {
-      setError(what === "album" ? "We couldn't download the photos. Try again." : "We couldn't download the journal. Try again.");
+      if (what === "memories") setMemoriesError("We couldn't download the trip's photos and journal. Try again.");
+      else setError(what === "album" ? "We couldn't download the photos. Try again." : "We couldn't download the journal. Try again.");
     } finally {
       setDownloading(null);
     }
@@ -795,6 +818,7 @@ function AlbumContent() {
       <button type="button" className="wp-album-tile" onClick={() => setOpened(p)}
         aria-label={`Open photo${p.location ? ` at ${p.location.name}` : ""}${p.caption ? `: ${p.caption}` : ""}`}>
         <AlbumImage tripId={tripId} photo={p} size="thumb" className="wp-album-thumb" alt="" />
+        <AddedBy photo={p} member={trip.tripMembers?.[p.uploadedBy]} />
         {p.location?.name && <span className="wp-album-tile-place">{p.location.name}</span>}
       </button>
     </li>
@@ -837,6 +861,9 @@ function AlbumContent() {
                   Back to planning
                 </button>
               )}
+              <button type="button" className="wp-trip-hero-ghost" onClick={() => setMembersOpen(true)}>
+                Members
+              </button>
               <button type="button" className="wp-trip-hero-ghost" onClick={() => setWrapUp("end")}>
                 End trip early
               </button>
@@ -869,7 +896,15 @@ function AlbumContent() {
                 <Button size="sm" variant="secondary" onClick={handleShare}>
                   {copied ? "Link copied" : "Share trip"}
                 </Button>
+                <Button size="sm" variant="secondary" loading={downloading === "memories"} disabled={downloading != null}
+                  onClick={() => void download("memories")}
+                  title="Every photo, and the journal entries you can see, in a folder named after the trip (.zip)">
+                  Download photos &amp; journal
+                </Button>
               </div>
+              {memoriesError && (
+                <p className="wp-caption w-full text-right" role="alert" style={{ color: "var(--color-error)" }}>{memoriesError}</p>
+              )}
             </div>
           </div>
 
@@ -1332,6 +1367,20 @@ function AlbumContent() {
           <AlbumImage tripId={tripId} photo={opened} size="full" className="wp-album-full"
             alt={opened.caption ?? opened.location?.name ?? "A photo from the trip"} />
           {opened.caption && <p className="wp-body mt-3">{opened.caption}</p>}
+        </Modal>
+      )}
+
+      {/* While the trip is on: invite people, remove them (the owner), or leave. Not once it has ended. */}
+      {membersOpen && !ended && tripId && (
+        <Modal open onClose={() => setMembersOpen(false)} title="Members" size="wide">
+          <TripMembersPanel tripId={tripId} currentUserId={uid ?? undefined}
+            onChanged={() => {
+              void getTripWorkspace(tripId).then((w) => setWorkspace(w)).catch(() => {});
+            }}
+            onLeft={() => {
+              setMembersOpen(false);
+              router.push("/trips");
+            }} />
         </Modal>
       )}
 

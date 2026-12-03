@@ -211,14 +211,19 @@ function ProfileEditor({
     return "username";
   });
 
-  // Follow the URL when ?tab= changes (adjusting state while rendering, not in an effect).
+  // Follow the URL when ?tab= changes (adjusting state while rendering, not in an effect): the account menu's links
+  // are to the tabs, and no tab (or an unknown one) is Account & username.
   const [syncedTabParam, setSyncedTabParam] = useState(tabParam);
   if (tabParam !== syncedTabParam) {
     setSyncedTabParam(tabParam);
-    if (tabParam === "preferences" || tabParam === "password" || tabParam === "username" || tabParam === "payments") {
-      setActiveTab(tabParam);
-    }
+    setActiveTab(tabParam === "preferences" || tabParam === "password" || tabParam === "payments" ? tabParam : "username");
   }
+  // Picking a tab puts it in the URL, so a link to another tab (the account menu's) always changes it, and a reload
+  // or Back stays on it.
+  const selectTab = (tab: "username" | "preferences" | "payments" | "password") => {
+    setActiveTab(tab); // the URL catches up after: when it does, it names this same tab
+    router.replace(`${routes.profile}?tab=${tab}`, { scroll: false });
+  };
 
   // Username form state initialized from profile
   const [usernameInput, setUsernameInput] = useState(profile.username);
@@ -580,23 +585,16 @@ function ProfileEditor({
                   </span>
                 </div>
                 <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary) font-normal">{profile.email}</p>
-                <p className="mt-1 text-xs text-(color:--color-text-secondary)">
-                  {selectedStyles.length} trip {selectedStyles.length === 1 ? "style" : "styles"} favored
-                </p>
               </div>
             </div>
 
-            <Button href={routes.createTrip} className="self-start sm:self-auto">
-              <span aria-hidden="true">+</span>
-              <span>New Itinerary</span>
-            </Button>
           </div>
 
           {/* Tab Navigation Controls */}
           <div className="mt-8 pt-6 border-t border-(color:--color-border) flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => setActiveTab("username")}
+              onClick={() => selectTab("username")}
               aria-pressed={activeTab === "username"}
               className="wp-chip inline-flex items-center gap-2"
             >
@@ -608,7 +606,7 @@ function ProfileEditor({
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab("preferences")}
+              onClick={() => selectTab("preferences")}
               aria-pressed={activeTab === "preferences"}
               className="wp-chip inline-flex items-center gap-2"
             >
@@ -627,7 +625,7 @@ function ProfileEditor({
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab("payments")}
+              onClick={() => selectTab("payments")}
               aria-pressed={activeTab === "payments"}
               className="wp-chip inline-flex items-center gap-2"
             >
@@ -639,7 +637,7 @@ function ProfileEditor({
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab("password")}
+              onClick={() => selectTab("password")}
               aria-pressed={activeTab === "password"}
               className="wp-chip inline-flex items-center gap-2"
             >
@@ -824,12 +822,9 @@ function ProfileEditor({
 
               {/* 2. Airlines: preferred and avoided (Merged Include & Exclude) */}
               <div className="mb-8 pt-6 border-t border-(color:--color-border)">
-                <label className="block text-xs sm:text-sm font-semibold text-(color:--color-text-primary) mb-1">
+                <label className="block text-xs sm:text-sm font-semibold text-(color:--color-text-primary) mb-2">
                   Airline Preferences
                 </label>
-                <p className="text-xs text-(color:--color-text-secondary) mb-3">
-                  Include the airlines you prefer (their flights are suggested first, and you&apos;re told when none was found) and exclude any to avoid (never suggested). These will automatically pre-fill when you create a new trip.
-                </p>
                 <div className="flex items-center gap-3 mb-3 text-xs text-(color:--color-text-secondary)">
                   <span className="flex items-center gap-1.5 font-medium">
                     <span className="w-2 h-2 rounded-full bg-(color:--color-accent)" />
@@ -839,9 +834,6 @@ function ProfileEditor({
                   <span className="flex items-center gap-1.5 font-medium">
                     <span className="w-2 h-2 rounded-full bg-(color:--color-error)" />
                     <span>{selectedExcludedAirlines.length} avoided</span>
-                  </span>
-                  <span className="text-[11px] text-(color:--color-text-secondary)/70 ml-auto hidden sm:inline">
-                    Click card to cycle (Include → Exclude → Off), or use ✓ / ✕ buttons
                   </span>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
@@ -860,12 +852,9 @@ function ProfileEditor({
 
               {/* 2. Default Trip Pacing */}
               <div className="mb-8 pt-6 border-t border-(color:--color-border)">
-                <label className="block text-xs sm:text-sm font-semibold text-(color:--color-text-primary) mb-1">
+                <label className="block text-xs sm:text-sm font-semibold text-(color:--color-text-primary) mb-3">
                   Default Trip Pacing
                 </label>
-                <p className="text-xs text-(color:--color-text-secondary) mb-4">
-                  How full do you like your travel days? This sets the initial pacing on the trip creation page.
-                </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <button
                     type="button"
@@ -913,9 +902,6 @@ function ProfileEditor({
                     <label className="block text-xs sm:text-sm font-semibold text-(color:--color-text-primary)">
                       Accommodation Preferences
                     </label>
-                    <p className="mt-0.5 text-xs text-(color:--color-text-secondary)">
-                      Where do you prefer to stay, and where never? Excluded kinds are never suggested. These choices will automatically pre-fill when you create a new trip.
-                    </p>
                   </div>
                   <div className="flex items-center gap-2 text-xs">
                     <Button variant="secondary" size="sm" onClick={selectAllAccommodations}>Include All</Button>
@@ -932,9 +918,6 @@ function ProfileEditor({
                   <span className="flex items-center gap-1.5 font-medium">
                     <span className="w-2 h-2 rounded-full bg-(color:--color-error)" />
                     <span>{selectedExcludedAccommodations.length} excluded</span>
-                  </span>
-                  <span className="text-[11px] text-(color:--color-text-secondary)/70 ml-auto hidden sm:inline">
-                    Click card to cycle (Include → Exclude → Off), or use ✓ / ✕ buttons
                   </span>
                 </div>
 
@@ -960,9 +943,6 @@ function ProfileEditor({
                     <label className="block text-xs sm:text-sm font-semibold text-(color:--color-text-primary)">
                       Trip Style Preferences
                     </label>
-                    <p className="mt-0.5 text-xs text-(color:--color-text-secondary)">
-                      Choose travel styles to include or exclude. Waypoint tailors recommendations around included vibes and avoids excluded styles.
-                    </p>
                   </div>
 
                   <div className="flex items-center gap-2 text-xs shrink-0">
@@ -982,9 +962,6 @@ function ProfileEditor({
                   <span className="flex items-center gap-1.5 font-medium">
                     <span className="w-2 h-2 rounded-full bg-(color:--color-error)" />
                     <span>{selectedExcludedStyles.length} excluded</span>
-                  </span>
-                  <span className="text-[11px] text-(color:--color-text-secondary)/70 ml-auto hidden sm:inline">
-                    Click card to cycle (Include → Exclude → Off), or use ✓ / ✕ buttons
                   </span>
                 </div>
 
@@ -1071,9 +1048,6 @@ function ProfileEditor({
                   <h3 className="text-xs sm:text-sm font-semibold text-(color:--color-text-primary)">
                     Travel & Hotel Suggestions
                   </h3>
-                  <p className="mt-0.5 text-xs text-(color:--color-text-secondary)">
-                    Control whether Waypoint suggests flights and hotel accommodations. These defaults will automatically prefill when you create a new trip.
-                  </p>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1144,7 +1118,7 @@ function ProfileEditor({
               </div>
 
               {/* Excluded Locations / Do Not Suggest */}
-              <div className="pt-6 border-t border-(color:--color-border)/80">
+              <div className="mb-8 pt-6 border-t border-(color:--color-border)/80">
                 <div className="mb-4">
                   <div className="flex items-center gap-2">
                     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-(color:--color-text-secondary) shrink-0">
@@ -1154,12 +1128,10 @@ function ProfileEditor({
                       Locations to Not Suggest
                     </h3>
                   </div>
-                  <p className="mt-1 text-xs sm:text-sm text-(color:--color-text-secondary)">
-                    Default locations to avoid suggesting on trips. When you create a new trip, these locations will be automatically prefilled.
-                  </p>
                 </div>
                 <LocationMultiPicker
-                  label="Add default location to not suggest"
+                  label="Locations to not suggest"
+                  hideLabel
                   placeholder="Search places or cities to avoid..."
                   places={selectedExcludedLocations}
                   onAddPlace={(place) => {
@@ -1344,7 +1316,9 @@ function ProfileEditor({
             )}
           </Card>
         )}
-        <DeleteAccountSection />
+        <div className="mt-12">
+          <DeleteAccountSection />
+        </div>
       </main>
     </div>
   );

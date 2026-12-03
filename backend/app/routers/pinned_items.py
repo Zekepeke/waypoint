@@ -17,10 +17,11 @@ from app.schemas.pinned_items import PinnedItemAdded, PinnedItemCreate, PinnedIt
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from app.services import pinned_items as service
+from app.services.trip_ended import refuse_ended_trip_edits
 from recommendation_system.api import service as plan_service
 from recommendation_system.config import RecommenderConfig, get_recommender_config
 
-router = APIRouter(prefix="/trips", tags=["pinned-items"])
+router = APIRouter(prefix="/trips", tags=["pinned-items"], dependencies=[Depends(refuse_ended_trip_edits)])  # an ended trip takes no edits
 
 _ERRORS = {
     401: {"model": ErrorResponse},

@@ -440,7 +440,7 @@ export function DayWeatherTile({
   if (variant === "detailed") {
     return (
       <div
-        className={`w-full max-w-full min-w-0 overflow-hidden rounded-xl border border-amber/30 bg-surface/90 p-3 space-y-2.5 shadow-2xs ${className}`}
+        className={`@container w-full max-w-full min-w-0 overflow-hidden rounded-xl border border-amber/30 bg-surface/90 p-3 space-y-2.5 shadow-2xs ${className}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Summary Row: Condition, High/Low, Precipitation, Sun Schedule, Historical Badge */}
@@ -473,7 +473,7 @@ export function DayWeatherTile({
                   <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor">
                     <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
                   </svg>
-                  {formatPrecip(precip)} precip
+                  {formatPrecip(precip)}<span className="hidden @min-[22rem]:inline">&nbsp;precip</span>
                 </span>
                 {(sunrise !== "--" || sunset !== "--") && (
                   <>
@@ -806,7 +806,7 @@ export function ActivityWeatherTile({
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-3 rounded-lg bg-panel p-2.5 border border-border/60 min-w-0">
+        <div className="@container flex items-center justify-between gap-3 rounded-lg bg-panel p-2.5 border border-border/60 min-w-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber/15 text-amber">
               <WeatherConditionIcon condition={condition} size={20} />
@@ -827,7 +827,7 @@ export function ActivityWeatherTile({
               <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
               </svg>
-              {formatPrecip(precip)} precip
+              {formatPrecip(precip)}<span className="hidden @min-[20rem]:inline">&nbsp;precip</span>
             </span>
           </div>
         </div>

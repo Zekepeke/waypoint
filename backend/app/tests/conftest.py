@@ -145,3 +145,9 @@ def _no_tomtom_in_planning(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(get_recommender_settings(), "tomtom_api_key", None)
     reset_tomtom_state()
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    # The acceptance tests of the trip-browsing, album and end-of-trip stories (test_user_stories.py):
+    # `pytest -m user_stories` runs just them.
+    config.addinivalue_line("markers", "user_stories: acceptance tests, one per acceptance criterion of a user story")

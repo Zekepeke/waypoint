@@ -695,6 +695,7 @@ html[data-lp-sky='dark']:not([data-theme='dark']) .wp-navbar--landing .wp-accoun
 .wp-album-tile:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .wp-album-thumb { width: 100%; height: 100%; object-fit: cover; transition: transform var(--duration-image, 300ms) var(--ease-standard, ease); }
 .wp-album-tile:hover .wp-album-thumb { transform: scale(1.04); }
+.wp-album-tile-by { position: absolute; top: var(--space-2); right: var(--space-2); z-index: 1; width: 1.9rem; height: 1.9rem; border: 2px solid var(--color-surface); box-shadow: 0 2px 6px rgb(12 18 24 / 35%); }
 .wp-album-tile-place { position: absolute; inset-inline: 0; bottom: 0; padding: var(--space-6) var(--space-3) var(--space-3); background: linear-gradient(to top, rgb(12 18 24 / 75%), transparent); color: #fff; font-size: 0.85rem; font-weight: var(--font-weight-semibold); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wp-album-full { display: block; width: 100%; max-height: 80vh; object-fit: contain; border-radius: var(--radius-sm); background: var(--color-surface-muted); }
 .wp-album-missing { display: grid; place-items: center; color: var(--color-text-secondary); font-size: var(--font-size-caption); background: var(--color-surface-muted); }
@@ -720,6 +721,14 @@ html[data-lp-sky='dark']:not([data-theme='dark']) .wp-navbar--landing .wp-accoun
 .wp-companion-body { display: grid; gap: var(--space-5); }
 @media (min-width: 64rem) { .wp-companion-body { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: start; } }
 .wp-companion-schedule { display: grid; gap: var(--space-3); min-width: 0; }
+/* An ended trip's All days: each day's stops under its own heading */
+.wp-companion-all { gap: var(--space-5); align-content: start; }
+.wp-companion-all-day { display: grid; gap: var(--space-2); }
+.wp-companion-all-title { display: flex; align-items: baseline; gap: var(--space-2); font: var(--font-weight-semibold) 1rem/1.3 var(--font-display); }
+.wp-companion-all-title button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.wp-companion-all-title button:hover { text-decoration: underline; }
+.wp-companion-all-title .wp-companion-muted { font: 0.8rem/1.3 var(--font-body); }
+.wp-companion-all-done { color: var(--color-success); }
 .wp-companion-title { margin: 0; font: var(--font-weight-semibold) 1.25rem/1.2 var(--font-display); }
 .wp-companion-muted { color: var(--color-text-secondary); }
 .wp-companion-now { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4); border: var(--border-line) solid var(--color-accent); border-radius: var(--radius-md); background: var(--color-accent-subtle); }
@@ -818,6 +827,9 @@ html[data-lp-sky='dark']:not([data-theme='dark']) .wp-navbar--landing .wp-accoun
 .wp-review-scoreboard { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
 .wp-review-scoreboard li { display: flex; justify-content: space-between; gap: var(--space-3); padding: 0.35rem 0; border-bottom: var(--border-line) solid var(--color-border); font-size: 0.88rem; }
 .wp-review-scoreboard li:last-child { border-bottom: 0; }
+/* The planner's open activity: its facts (day, time, type...), as wide as they need and spread over the card */
+.wp-stop-facts { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-6); }
+.wp-stop-facts > * { flex: 1 0 auto; max-width: 100%; min-width: 0; }
 /* Between two stops: how long it is on foot or by car */
 .wp-companion-leg { display: flex; align-items: center; gap: 0.4rem; margin: -0.15rem 0; padding-left: calc(var(--space-3) + 4.75rem + var(--space-3)); font-size: 0.75rem; color: var(--color-text-secondary); }
 /* The day's flights, drives and hotel nights, before or after its stops */
@@ -1298,7 +1310,7 @@ html[data-lp-sky='dark']:not([data-theme='dark']) .wp-navbar--landing .wp-accoun
 
 /* A trip's photo slideshow (components/slideshow/TripSlideshow.tsx): full screen, a photo at a time */
 .wp-slideshow { position: fixed; inset: 0; z-index: 60; display: grid; grid-template-rows: auto auto 1fr auto; background: #050505; color: #fff; overflow: hidden; }
-.wp-slideshow-top { position: relative; z-index: 2; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); background: linear-gradient(to bottom, rgba(0,0,0,0.7), transparent); }
+.wp-slideshow-top { position: relative; z-index: 4; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); background: linear-gradient(to bottom, rgba(0,0,0,0.7), transparent); }
 .wp-slideshow-top > :first-child { flex: 1; }
 .wp-slideshow-trip { font: var(--font-weight-semibold) 1rem/1.2 var(--font-display); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wp-slideshow-count { font-size: 0.75rem; color: rgba(255,255,255,0.65); }
@@ -1323,6 +1335,8 @@ html[data-lp-sky='dark']:not([data-theme='dark']) .wp-navbar--landing .wp-accoun
 .wp-slideshow-text { margin-top: 0.35rem; max-width: 40rem; font-size: 0.95rem; color: rgba(255,255,255,0.9); }
 .wp-slideshow-by { margin-top: 0.25rem; font-size: 0.75rem; color: rgba(255,255,255,0.6); }
 .wp-slideshow-end { position: absolute; inset: 0; z-index: 3; display: grid; place-content: center; gap: var(--space-3); text-align: center; background: rgba(0,0,0,0.6); font: var(--font-weight-semibold) 1.6rem/1.2 var(--font-display); }
+.wp-slideshow-end-actions { display: flex; justify-content: center; gap: var(--space-3); }
+.wp-slideshow-end-close { background: transparent !important; color: #fff !important; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.6); }
 .wp-slideshow-end button { justify-self: center; padding: 0.55rem 1.2rem; border: 0; border-radius: 999px; background: #fff; color: #111; font: 600 0.9rem/1 var(--font-body, inherit); cursor: pointer; }
 .wp-slideshow-controls { position: relative; z-index: 2; grid-row: 4; display: flex; justify-content: center; gap: var(--space-4); padding: var(--space-3); }
 .wp-slideshow-controls button { width: 3rem; height: 3rem; border: 0; border-radius: 999px; background: rgba(255,255,255,0.14); color: #fff; font-size: 1.2rem; cursor: pointer; }

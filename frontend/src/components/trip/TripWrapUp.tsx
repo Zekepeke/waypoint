@@ -90,7 +90,8 @@ export default function TripWrapUp({
       {intro}
       <section className="wp-wrapup-section" aria-labelledby={`${textId}-trip`}>
         <h3 id={`${textId}-trip`} className="wp-wrapup-title">How was the trip?</h3>
-        <StarPicker value={tripStars} onChange={(n) => { setTripStars(n); setError(null); }} label="Stars for the trip" />
+        <StarPicker value={tripStars} onChange={(n) => { setTripStars(n); setError(null); }} label="Stars for the trip"
+          showWord={false} />
         {tripReviews && tripReviews.count > 0 && tripReviews.average != null && (
           <p className="wp-caption wp-wrapup-group">
             The group so far: <Stars value={tripReviews.average} /> {tripReviews.average.toFixed(1)} from{" "}
@@ -151,7 +152,7 @@ export default function TripWrapUp({
                           )}
                         </span>
                         <span className="wp-wrapup-place-rate">
-                          <StarPicker value={placeStars.get(p.key) ?? 0} label={`Stars for ${p.name}`}
+                          <StarPicker value={placeStars.get(p.key) ?? 0} label={`Stars for ${p.name}`} showWord={false}
                             onChange={(n) => setPlaceStars((m) => new Map(m).set(p.key, n))} />
                           <button type="button" className="wp-favorite" aria-pressed={picked}
                             aria-label={picked ? `${p.name} is your favorite` : `Make ${p.name} your favorite`}

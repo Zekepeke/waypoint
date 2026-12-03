@@ -68,27 +68,46 @@ interface StoryCardCandidate {
   render: () => React.ReactNode;
 }
 
-/**
- * Animated Soundwave equalizer motif reminiscent of Spotify Wrapped
- */
-function SoundwaveEqualizer({ className = "h-4 text-[#1ed760]" }: { className?: string }) {
+/** Waypoint's mark on a story: a dotted route between two stops and a pin (it moves, slowly). */
+function RouteMotif({ className = "h-4 text-[#a9c98f]" }: { className?: string }) {
   return (
-    <div className={`flex items-end gap-0.5 ${className}`}>
-      <span className="w-1 bg-current rounded-full animate-pulse h-2.5" />
-      <span className="w-1 bg-current rounded-full animate-pulse h-4 [animation-delay:150ms]" />
-      <span className="w-1 bg-current rounded-full animate-pulse h-2 [animation-delay:300ms]" />
-      <span className="w-1 bg-current rounded-full animate-pulse h-5 [animation-delay:75ms]" />
-      <span className="w-1 bg-current rounded-full animate-pulse h-3 [animation-delay:225ms]" />
-    </div>
+    <svg className={`${className} w-auto shrink-0`} viewBox="0 0 42 16" fill="none" aria-hidden="true">
+      <path d="M3 12 C 10 2, 16 14, 23 7 S 32 3, 36 7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"
+        strokeDasharray="2.5 3" className="wp-wrapped-route" />
+      <circle cx="3" cy="12" r="2.3" fill="currentColor" />
+      <circle cx="23" cy="7" r="1.7" fill="currentColor" opacity="0.65" />
+      <path d="M38 1.5a3.2 3.2 0 0 1 3.2 3.2c0 2.3-3.2 5.3-3.2 5.3s-3.2-3-3.2-5.3A3.2 3.2 0 0 1 38 1.5z" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** Faint topographic contour lines behind every slide: a map's texture, in the slide's own colour. */
+function ContourTexture() {
+  return (
+    <svg className="pointer-events-none absolute inset-0 h-full w-full text-[#f8f5ec] opacity-[0.06]" viewBox="0 0 400 800"
+      preserveAspectRatio="xMidYMid slice" fill="none" aria-hidden="true">
+      {[0, 1, 2, 3, 4, 5, 6].map((i) => (
+        <path key={`a${i}`} stroke="currentColor" strokeWidth="1"
+          d={`M${-40 + i * 6} ${120 + i * 26} C ${60 + i * 8} ${40 + i * 30}, ${170 - i * 4} ${210 - i * 6}, ${260 + i * 6} ${130 + i * 24} S ${400 + i * 4} ${60 + i * 34}, ${460} ${150 + i * 22}`} />
+      ))}
+      {[0, 1, 2, 3, 4, 5].map((i) => (
+        <ellipse key={`b${i}`} cx="300" cy="610" rx={30 + i * 26} ry={18 + i * 17} stroke="currentColor" strokeWidth="1"
+          transform={`rotate(${-18 + i * 3} 300 610)`} />
+      ))}
+      {[0, 1, 2, 3].map((i) => (
+        <ellipse key={`c${i}`} cx="70" cy="460" rx={22 + i * 20} ry={14 + i * 12} stroke="currentColor" strokeWidth="1"
+          transform={`rotate(${24 - i * 4} 70 460)`} />
+      ))}
+    </svg>
   );
 }
 
 /**
- * Spotify-style angled sticker pill with hard shadow
+ * A slide's label, as a luggage tag: a punched hole, small caps, a dashed stitch around it, set at a slight angle.
  */
 function WrappedSticker({
   children,
-  color = "bg-[#1ed760]",
+  color = "bg-[#a9c98f]",
   rotate = "-rotate-1",
   className = "",
 }: {
@@ -99,14 +118,15 @@ function WrappedSticker({
 }) {
   return (
     <div
-      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-sm ${color} text-black font-black text-[11px] sm:text-xs tracking-wider uppercase shadow-[3px_3px_0px_rgba(0,0,0,0.85)] transform ${rotate} ${className}`}
+      className={`wp-wrapped-sticker inline-flex items-center gap-2 rounded-md ${color} py-1 pl-2 pr-3 text-[11px] sm:text-xs font-bold uppercase tracking-[0.14em] text-[#16291f] outline-1 outline-offset-2 outline-dashed outline-[#f8f5ec]/35 shadow-[0_8px_22px_rgba(6,16,11,0.4)] transform ${rotate} ${className}`}
     >
+      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#16291f]/45" aria-hidden="true" />
       {children}
     </div>
   );
 }
 
-/** A middle slide's frame: its sticker, a line under it, then its content. */
+/** A middle slide's frame: its tag, a line under it, then its content. */
 function SlideFrame({
   sticker,
   stickerColor,
@@ -125,46 +145,57 @@ function SlideFrame({
   return (
     <div className="flex flex-col items-center justify-center text-center w-full">
       <WrappedSticker color={stickerColor} rotate={rotate}>{sticker}</WrappedSticker>
-      <p className={`mt-3 text-xs sm:text-sm font-bold tracking-widest uppercase ${kickerClass}`}>{kicker}</p>
+      <p className={`mt-4 text-xs sm:text-sm font-semibold tracking-[0.18em] uppercase ${kickerClass}`}>{kicker}</p>
+      <RouteMotif className={`mt-2 h-3 opacity-60 ${kickerClass}`} />
       {children}
     </div>
   );
 }
 
-/** A slide's big number, with its unit. */
+/** A slide's big number, with its unit, in Waypoint's display face. */
 function BigStat({ value, unit, unitClass }: { value: React.ReactNode; unit?: string; unitClass: string }) {
   return (
-    <div className="mt-2 text-7xl sm:text-9xl font-black tracking-tighter text-white leading-none">
-      {value} {unit && <span className={`text-3xl sm:text-5xl font-black ${unitClass}`}>{unit}</span>}
+    <div className="wp-wrapped-display mt-2 text-7xl sm:text-9xl font-bold tracking-[-0.045em] text-[#f8f5ec] leading-none">
+      {value} {unit && <span className={`text-3xl sm:text-5xl font-semibold tracking-tight ${unitClass}`}>{unit}</span>}
     </div>
   );
 }
 
-/** The dark box a slide's details sit in. */
+/** Where a slide's details sit: a postcard, with a dashed inner border like a stamp's. */
 function Panel({ borderClass, children }: { borderClass: string; children: React.ReactNode }) {
   return (
-    <div className={`mt-5 w-full rounded-2xl border-2 ${borderClass} bg-black/85 p-5 shadow-[6px_6px_0px_rgba(0,0,0,0.9)] backdrop-blur-md`}>
-      {children}
+    <div className={`relative mt-5 w-full rounded-2xl border ${borderClass} bg-[#f8f5ec]/[0.07] p-5 shadow-[0_18px_40px_rgba(6,16,11,0.45)] backdrop-blur-md`}>
+      <span className="pointer-events-none absolute inset-1.5 rounded-xl border border-dashed border-[#f8f5ec]/[0.12]" aria-hidden="true" />
+      <div className="relative">{children}</div>
     </div>
   );
 }
 
+/** A figure on a slide, as a ticket stub: notched at both sides. */
 function StatTile({ label, value, valueClass, note }: { label: string; value: string; valueClass: string; note?: string }) {
   return (
-    <div className="rounded-xl bg-white/5 border border-white/10 p-2.5 sm:p-3">
-      <div className="text-[10px] uppercase font-black tracking-wider text-white/50">{label}</div>
-      <div className={`text-xl sm:text-2xl font-black ${valueClass}`}>{value}</div>
-      {note && <div className="text-[10px] text-white/60 font-bold mt-0.5">{note}</div>}
+    <div className="relative overflow-hidden rounded-xl border border-[#f8f5ec]/[0.12] bg-[#f8f5ec]/[0.06] px-3 py-2.5 sm:px-3.5 sm:py-3">
+      <span className="absolute left-0 top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#0b1711]/80" aria-hidden="true" />
+      <span className="absolute right-0 top-1/2 h-3 w-3 translate-x-1/2 -translate-y-1/2 rounded-full bg-[#0b1711]/80" aria-hidden="true" />
+      <div className="text-[10px] uppercase font-semibold tracking-[0.16em] text-[#f8f5ec]/55">{label}</div>
+      <div className={`wp-wrapped-display text-xl sm:text-2xl font-bold tracking-tight ${valueClass}`}>{value}</div>
+      {note && <div className="mt-0.5 text-[10px] font-semibold text-[#f8f5ec]/65">{note}</div>}
     </div>
   );
 }
 
 function Bar({ percent, barClass }: { percent: number; barClass: string }) {
   return (
-    <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+    <div className="h-2 w-full overflow-hidden rounded-full bg-[#f8f5ec]/10">
       <div className={`h-full rounded-full ${barClass} transition-all duration-700`} style={{ width: `${Math.max(4, Math.min(100, percent))}%` }} />
     </div>
   );
+}
+
+/** A date on the boarding pass: "Jun 1, 2026". */
+function passDate(iso: string): string {
+  const d = new Date(`${iso.slice(0, 10)}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
 /**
@@ -225,6 +256,16 @@ export function estimateVerdict(spentUsd: number, estimatedUsd: number | null): 
   if (Math.abs(versus) < Math.max(1, estimatedUsd * 0.02)) return "Right on the estimate";
   return versus < 0 ? `${usd(-versus)} under the estimate` : `${usd(versus)} over the estimate`;
 }
+/** Waypoint's faces for the share image: the ones the page loaded (next/font gives them its own names). */
+function canvasFonts(): { display: string; body: string } {
+  const fallback = { display: "'Bricolage Grotesque', system-ui, sans-serif", body: "Figtree, system-ui, sans-serif" };
+  if (typeof window === "undefined" || typeof getComputedStyle !== "function") return fallback;
+  const css = getComputedStyle(document.documentElement);
+  const display = css.getPropertyValue("--font-bricolage").trim();
+  const body = css.getPropertyValue("--font-figtree").trim();
+  return { display: display ? `${display}, sans-serif` : fallback.display, body: body ? `${body}, sans-serif` : fallback.body };
+}
+
 export async function generateWrappedFinaleImage({
   tripName,
   destinationSummary,
@@ -272,6 +313,7 @@ export async function generateWrappedFinaleImage({
   canvas.height = height;
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
+  const { display: DISPLAY, body: BODY } = canvasFonts();
 
   function drawRoundRect(x: number, y: number, w: number, h: number, r: number) {
     if (!ctx) return;
@@ -292,27 +334,45 @@ export async function generateWrappedFinaleImage({
     ctx.closePath();
   }
 
-  // 1. Base dark background gradient
+  // 1. Base background: Waypoint's pine, darkening to night
   const bg = ctx.createLinearGradient(0, 0, 0, height);
-  bg.addColorStop(0, "#090117");
-  bg.addColorStop(0.35, "#18042f");
-  bg.addColorStop(0.7, "#0c0218");
-  bg.addColorStop(1, "#040008");
+  bg.addColorStop(0, "#1a3a2d");
+  bg.addColorStop(0.4, "#12291f");
+  bg.addColorStop(0.75, "#0f2219");
+  bg.addColorStop(1, "#08120d");
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, width, height);
 
-  // 2. Ambient neon glows
+  // 2. Warm light: the sun up one corner, terracotta low in the other
   const radial1 = ctx.createRadialGradient(900, 200, 50, 900, 200, 650);
-  radial1.addColorStop(0, "rgba(30, 215, 96, 0.32)");
-  radial1.addColorStop(1, "rgba(30, 215, 96, 0)");
+  radial1.addColorStop(0, "rgba(232, 199, 106, 0.26)");
+  radial1.addColorStop(1, "rgba(232, 199, 106, 0)");
   ctx.fillStyle = radial1;
   ctx.fillRect(0, 0, width, height);
 
   const radial2 = ctx.createRadialGradient(180, 1500, 50, 180, 1500, 750);
-  radial2.addColorStop(0, "rgba(255, 0, 127, 0.28)");
-  radial2.addColorStop(1, "rgba(255, 0, 127, 0)");
+  radial2.addColorStop(0, "rgba(224, 122, 79, 0.24)");
+  radial2.addColorStop(1, "rgba(224, 122, 79, 0)");
   ctx.fillStyle = radial2;
   ctx.fillRect(0, 0, width, height);
+
+  // A map's contour lines over it, faintly
+  ctx.save();
+  ctx.strokeStyle = "rgba(248, 245, 236, 0.06)";
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 9; i++) {
+    ctx.beginPath();
+    ctx.moveTo(-60, 260 + i * 70);
+    ctx.bezierCurveTo(260 + i * 20, 80 + i * 80, 520 - i * 10, 520 - i * 14, 760 + i * 16, 300 + i * 66);
+    ctx.bezierCurveTo(900 + i * 10, 200 + i * 80, 1020, 160 + i * 90, 1140, 330 + i * 60);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 6; i++) {
+    ctx.beginPath();
+    ctx.ellipse(820, 1560, 70 + i * 62, 42 + i * 40, -0.3 + i * 0.05, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
 
   // 3. Draw Background Trip Photos Collage (sampled throughout the trip)
   if (backgroundPhotoUrls.length > 0) {
@@ -356,9 +416,9 @@ export async function generateWrappedFinaleImage({
 
     // Dark overlay on top of background photos for crisp text legibility
     const photoOverlay = ctx.createLinearGradient(0, 0, 0, height);
-    photoOverlay.addColorStop(0, "rgba(0, 0, 0, 0.45)");
-    photoOverlay.addColorStop(0.5, "rgba(4, 1, 10, 0.58)");
-    photoOverlay.addColorStop(1, "rgba(2, 0, 6, 0.76)");
+    photoOverlay.addColorStop(0, "rgba(6, 16, 11, 0.45)");
+    photoOverlay.addColorStop(0.5, "rgba(11, 23, 17, 0.58)");
+    photoOverlay.addColorStop(1, "rgba(8, 18, 13, 0.76)");
     ctx.fillStyle = photoOverlay;
     ctx.fillRect(0, 0, width, height);
   }
@@ -369,7 +429,7 @@ export async function generateWrappedFinaleImage({
   const pad = 48;
   const maxTitleW = cardW - pad * 2;
 
-  ctx.font = "900 52px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+  ctx.font = `900 52px ${DISPLAY}`;
   const words = tripName.split(" ");
   let titleLinesCount = 1;
   let testLine = "";
@@ -418,32 +478,54 @@ export async function generateWrappedFinaleImage({
   const cardH = Math.min(height - 120, Math.max(1260, totalContentH));
   const cardY = Math.max(60, Math.round((height - cardH) / 2));
 
+  // The card: a postcard, with a dashed edge inside its border
   ctx.save();
-  ctx.fillStyle = "rgba(10, 12, 18, 0.84)";
-  ctx.strokeStyle = "rgba(30, 215, 96, 0.85)";
-  ctx.lineWidth = 3.5;
+  ctx.fillStyle = "rgba(18, 41, 31, 0.9)";
+  ctx.strokeStyle = "rgba(248, 245, 236, 0.3)";
+  ctx.lineWidth = 2.5;
   drawRoundRect(cardX, cardY, cardW, cardH, 36);
   ctx.fill();
   ctx.stroke();
+  if (typeof ctx.setLineDash === "function") ctx.setLineDash([10, 9]);
+  ctx.strokeStyle = "rgba(248, 245, 236, 0.16)";
+  ctx.lineWidth = 2;
+  drawRoundRect(cardX + 14, cardY + 14, cardW - 28, cardH - 28, 26);
+  ctx.stroke();
+  if (typeof ctx.setLineDash === "function") ctx.setLineDash([]);
   ctx.restore();
 
   // 5. Header Branding Strip
-  ctx.fillStyle = "#1ed760";
-  ctx.font = "900 24px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+  ctx.fillStyle = "#e8c76a";
+  ctx.font = `800 24px ${DISPLAY}`;
   ctx.textAlign = "left";
   ctx.fillText("WAYPOINT • OFFICIAL WRAPPED CARD", cardX + pad, cardY + 60);
 
-  // Equalizer soundwave bars
-  const eqX = cardX + cardW - pad - 60;
-  const eqY = cardY + 58;
-  const barHeights = [14, 24, 10, 26, 16];
-  ctx.fillStyle = "#1ed760";
-  barHeights.forEach((h, i) => {
-    ctx.fillRect(eqX + i * 8, eqY - h, 5, h);
-  });
+  // Waypoint's mark: a dotted route between two stops, and a pin
+  const mx = cardX + cardW - pad - 92;
+  const my = cardY + 52;
+  ctx.save();
+  ctx.strokeStyle = "#e8c76a";
+  ctx.fillStyle = "#e8c76a";
+  ctx.lineWidth = 3;
+  ctx.lineCap = "round";
+  if (typeof ctx.setLineDash === "function") ctx.setLineDash([5, 7]);
+  ctx.beginPath();
+  ctx.moveTo(mx, my + 8);
+  ctx.bezierCurveTo(mx + 24, my - 16, mx + 40, my + 20, mx + 62, my - 2);
+  ctx.stroke();
+  if (typeof ctx.setLineDash === "function") ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.arc(mx, my + 8, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(mx + 82, my - 8, 9, Math.PI, 0);
+  ctx.lineTo(mx + 82, my + 12);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
 
   // Divider line
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
+  ctx.strokeStyle = "rgba(248, 245, 236, 0.18)";
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(cardX + pad, cardY + 84);
@@ -451,8 +533,8 @@ export async function generateWrappedFinaleImage({
   ctx.stroke();
 
   // 6. Trip Title & Destination
-  ctx.fillStyle = "#ffffff";
-  ctx.font = "900 52px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+  ctx.fillStyle = "#f8f5ec";
+  ctx.font = `900 52px ${DISPLAY}`;
   ctx.textAlign = "left";
 
   let curY = cardY + 155;
@@ -471,28 +553,28 @@ export async function generateWrappedFinaleImage({
 
   // Destination / Tagline
   curY += 45;
-  ctx.fillStyle = "#ffe869";
-  ctx.font = "700 26px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+  ctx.fillStyle = "#e8c76a";
+  ctx.font = `700 26px ${BODY}`;
   const dest = destinationSummary || "";
   ctx.fillText(dest, cardX + pad, curY);
 
   // 7. Persona Sticker
   curY += 32;
   const personaText = `${travelerPersona.emoji} ${travelerPersona.title.toUpperCase()}`;
-  ctx.font = "900 20px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+  ctx.font = `900 20px ${DISPLAY}`;
   const pillW = ctx.measureText(personaText).width + 36;
   const pillH = 44;
   ctx.save();
-  ctx.fillStyle = "#ff007f";
+  ctx.fillStyle = "#e07a4f";
   drawRoundRect(cardX + pad, curY, pillW, pillH, 8);
   ctx.fill();
-  ctx.fillStyle = "#000000";
+  ctx.fillStyle = "#16291f";
   ctx.fillText(personaText, cardX + pad + 18, curY + 29);
   ctx.restore();
 
   if (travelerPersona.tagline) {
-    ctx.fillStyle = "rgba(255, 255, 255, 0.72)";
-    ctx.font = "600 18px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillStyle = "rgba(248, 245, 236, 0.72)";
+    ctx.font = `600 18px ${BODY}`;
     ctx.fillText(travelerPersona.tagline, cardX + pad, curY + pillH + 24);
     curY += 28;
   }
@@ -513,20 +595,20 @@ export async function generateWrappedFinaleImage({
     {
       label: "DURATION",
       val: `${daysCount} Days`,
-      color: "#1ed760",
+      color: "#a9c98f",
       top: formatBenchmarkBadge("length", lengthPercentile),
     },
     {
       label: "STOPS",
       val: completedCount > 0 ? `${completedCount} Done` : `${totalStops} Planned`,
-      color: "#00f0ff",
+      color: "#8ec5bd",
       top: formatBenchmarkBadge("activities", activityPercentile),
     },
-    distanceStat && { label: "DISTANCE", val: distanceStat.val, color: "#ffe869", top: distanceStat.top },
+    distanceStat && { label: "DISTANCE", val: distanceStat.val, color: "#e8c76a", top: distanceStat.top },
     {
       label: "MEMORIES",
       val: `${photosCount} Photos`,
-      color: "#ff007f",
+      color: "#e07a4f",
       top: "Shared Album",
     },
   ];
@@ -536,23 +618,23 @@ export async function generateWrappedFinaleImage({
   stats.forEach((st, i) => {
     const bx = cardX + pad + i * (colW + 16);
     ctx.save();
-    ctx.fillStyle = "rgba(255, 255, 255, 0.06)";
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+    ctx.fillStyle = "rgba(248, 245, 236, 0.06)";
+    ctx.strokeStyle = "rgba(248, 245, 236, 0.12)";
     ctx.lineWidth = 1.5;
     drawRoundRect(bx, curY, colW, colH, 16);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = "rgba(255, 255, 255, 0.5)";
-    ctx.font = "900 13px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillStyle = "rgba(248, 245, 236, 0.5)";
+    ctx.font = `900 13px ${DISPLAY}`;
     ctx.fillText(st.label, bx + 16, curY + 30);
 
     ctx.fillStyle = st.color;
-    ctx.font = "900 24px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.font = `900 24px ${DISPLAY}`;
     ctx.fillText(st.val, bx + 16, curY + 72);
 
     ctx.fillStyle = st.color;
-    ctx.font = "700 13px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.font = `700 13px ${BODY}`;
     ctx.fillText(st.top, bx + 16, curY + 105);
     ctx.restore();
   });
@@ -564,21 +646,21 @@ export async function generateWrappedFinaleImage({
     const bandH = 116;
     const bandX = cardX + pad;
     ctx.save();
-    ctx.fillStyle = "rgba(255, 232, 105, 0.08)";
-    ctx.strokeStyle = "rgba(255, 232, 105, 0.45)";
+    ctx.fillStyle = "rgba(232, 199, 106, 0.08)";
+    ctx.strokeStyle = "rgba(232, 199, 106, 0.45)";
     ctx.lineWidth = 1.5;
     drawRoundRect(bandX, curY, gridW, bandH, 16);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = "#ffe869";
-    ctx.font = "900 15px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillStyle = "#e8c76a";
+    ctx.font = `900 15px ${DISPLAY}`;
     ctx.textAlign = "left";
     ctx.fillText("💸 WHAT THE TRIP COST", bandX + 20, curY + 30);
     const verdict = estimateVerdict(spending.spentUsd, spending.estimatedUsd);
     if (verdict) {
-      ctx.fillStyle = spending.estimatedUsd != null && spending.spentUsd <= spending.estimatedUsd ? "#1ed760" : "#ff7aa8";
-      ctx.font = "800 15px -apple-system, BlinkMacSystemFont, sans-serif";
+      ctx.fillStyle = spending.estimatedUsd != null && spending.spentUsd <= spending.estimatedUsd ? "#a9c98f" : "#e7a08c";
+      ctx.font = `800 15px ${DISPLAY}`;
       ctx.textAlign = "right";
       ctx.fillText(verdict, bandX + gridW - 20, curY + 30);
       ctx.textAlign = "left";
@@ -586,18 +668,18 @@ export async function generateWrappedFinaleImage({
 
     const usd = (n: number) => `$${Math.round(n).toLocaleString()}`;
     const cols = [
-      { label: "YOU SPENT", val: usd(spending.spentUsd), color: "#ffe869" },
-      spending.estimatedUsd != null && { label: "ESTIMATED", val: usd(spending.estimatedUsd), color: "#ffffff" },
-      spending.travelers > 1 && { label: `GROUP TOTAL · ${spending.travelers}`, val: usd(spending.groupUsd), color: "#ffffff" },
+      { label: "YOU SPENT", val: usd(spending.spentUsd), color: "#e8c76a" },
+      spending.estimatedUsd != null && { label: "ESTIMATED", val: usd(spending.estimatedUsd), color: "#f8f5ec" },
+      spending.travelers > 1 && { label: `GROUP TOTAL · ${spending.travelers}`, val: usd(spending.groupUsd), color: "#f8f5ec" },
     ].filter((c): c is { label: string; val: string; color: string } => Boolean(c));
     const colWidth = (gridW - 40) / cols.length;
     cols.forEach((c, i) => {
       const x = bandX + 20 + i * colWidth;
-      ctx.fillStyle = "rgba(255, 255, 255, 0.5)";
-      ctx.font = "900 12px -apple-system, BlinkMacSystemFont, sans-serif";
+      ctx.fillStyle = "rgba(248, 245, 236, 0.5)";
+      ctx.font = `900 12px ${DISPLAY}`;
       ctx.fillText(c.label, x, curY + 62);
       ctx.fillStyle = c.color;
-      ctx.font = "900 28px -apple-system, BlinkMacSystemFont, sans-serif";
+      ctx.font = `900 28px ${DISPLAY}`;
       ctx.fillText(c.val, x, curY + 96);
     });
     ctx.restore();
@@ -607,12 +689,12 @@ export async function generateWrappedFinaleImage({
   // 9. TOP RATED LOCATIONS (only places the trip's members reviewed; none, no section)
   curY += 48;
   if (topRatedLocations.length > 0) {
-    ctx.fillStyle = "#1ed760";
-    ctx.font = "900 22px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillStyle = "#a9c98f";
+    ctx.font = `900 22px ${DISPLAY}`;
     ctx.fillText("⭐ TOP RATED LOCATIONS", cardX + pad, curY);
 
-    ctx.fillStyle = "rgba(255, 255, 255, 0.5)";
-    ctx.font = "700 15px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillStyle = "rgba(248, 245, 236, 0.5)";
+    ctx.font = `700 15px ${BODY}`;
     ctx.textAlign = "right";
     ctx.fillText("As you reviewed them", cardX + cardW - pad, curY);
     ctx.textAlign = "left";
@@ -622,8 +704,8 @@ export async function generateWrappedFinaleImage({
   topRatedLocations.forEach((loc, idx) => {
     const rowY = curY + idx * (rowH + 10);
     ctx.save();
-    ctx.fillStyle = "rgba(255, 255, 255, 0.05)";
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.1)";
+    ctx.fillStyle = "rgba(248, 245, 236, 0.05)";
+    ctx.strokeStyle = "rgba(248, 245, 236, 0.1)";
     ctx.lineWidth = 1.5;
     drawRoundRect(cardX + pad, rowY, gridW, rowH, 16);
     ctx.fill();
@@ -632,18 +714,18 @@ export async function generateWrappedFinaleImage({
     // Number Badge (green circle)
     const badgeX = cardX + pad + 28;
     const badgeY = rowY + rowH / 2;
-    ctx.fillStyle = "#1ed760";
+    ctx.fillStyle = "#a9c98f";
     ctx.beginPath();
     ctx.arc(badgeX, badgeY, 15, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = "#000000";
-    ctx.font = "900 15px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillStyle = "#16291f";
+    ctx.font = `900 15px ${DISPLAY}`;
     ctx.textAlign = "center";
     ctx.fillText(String(idx + 1), badgeX, badgeY + 5);
 
     // Location Name
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "700 20px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillStyle = "#f8f5ec";
+    ctx.font = `700 20px ${BODY}`;
     ctx.textAlign = "left";
     let nameText = loc.name;
     const maxNameW = gridW - 240;
@@ -653,8 +735,8 @@ export async function generateWrappedFinaleImage({
     ctx.fillText(nameText, cardX + pad + 56, badgeY + 6);
 
     // Star Rating
-    ctx.fillStyle = "#ffe869";
-    ctx.font = "900 18px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillStyle = "#e8c76a";
+    ctx.font = `900 18px ${DISPLAY}`;
     ctx.textAlign = "right";
     const starStr = `${loc.stars.toFixed(1)} ★`;
     ctx.fillText(starStr, cardX + cardW - pad - 20, badgeY + 6);
@@ -663,8 +745,8 @@ export async function generateWrappedFinaleImage({
 
   // 10. Superlatives / Badges (only the ones earned; none, no section)
   curY += topRatedLocations.length * (rowH + 10) + 40;
-  ctx.fillStyle = "#ffe869";
-  ctx.font = "900 18px -apple-system, BlinkMacSystemFont, sans-serif";
+  ctx.fillStyle = "#e8c76a";
+  ctx.font = `900 18px ${DISPLAY}`;
   ctx.textAlign = "left";
   if (superlatives.length > 0) ctx.fillText("🏅 BADGES & SUPERLATIVES EARNED", cardX + pad, curY);
 
@@ -672,7 +754,7 @@ export async function generateWrappedFinaleImage({
   let supX = cardX + pad;
   superlatives.slice(0, 4).forEach((sup) => {
     const badgeText = `🏅 ${sup}`;
-    ctx.font = "900 16px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.font = `900 16px ${DISPLAY}`;
     const bW = ctx.measureText(badgeText).width + 28;
     const bH = 38;
 
@@ -682,10 +764,10 @@ export async function generateWrappedFinaleImage({
     }
 
     ctx.save();
-    ctx.fillStyle = "#ffe869";
+    ctx.fillStyle = "#e8c76a";
     drawRoundRect(supX, curY, bW, bH, 6);
     ctx.fill();
-    ctx.fillStyle = "#000000";
+    ctx.fillStyle = "#16291f";
     ctx.fillText(badgeText, supX + 14, curY + 25);
     ctx.restore();
 
@@ -693,8 +775,8 @@ export async function generateWrappedFinaleImage({
   });
 
   // 11. Footer Branding
-  ctx.fillStyle = "rgba(255, 255, 255, 0.45)";
-  ctx.font = "700 16px -apple-system, BlinkMacSystemFont, sans-serif";
+  ctx.fillStyle = "rgba(248, 245, 236, 0.45)";
+  ctx.font = `700 16px ${BODY}`;
   ctx.textAlign = "center";
   ctx.fillText("Created with Waypoint • Your Journey, Reimagined", width / 2, cardY + cardH - 36);
 
@@ -1057,34 +1139,34 @@ export default function TripWrappedStory({
         id: "duration_vs_average",
         score: (lengthBench ? 60 + (extreme ? 20 : 5) : 40) + (userStats ? 10 : 0),
         topics: ["stats"],
-        theme: "from-[#021f17] via-[#053d2d] to-[#01140e]",
+        theme: "from-[#13262a] via-[#24484b] to-[#0b1719]",
         render: () => (
-          <SlideFrame sticker="JOURNEY LONGEVITY" stickerColor="bg-[#1ed760]" rotate="-rotate-2" kicker="Your trip, from first day to last" kickerClass="text-[#1ed760]">
-            <BigStat value={daysCount} unit={daysCount === 1 ? "DAY" : "DAYS"} unitClass="text-[#1ed760]" />
+          <SlideFrame sticker="JOURNEY LONGEVITY" stickerColor="bg-[#a9c98f]" rotate="-rotate-2" kicker="Your trip, from first day to last" kickerClass="text-[#a9c98f]">
+            <BigStat value={daysCount} unit={daysCount === 1 ? "DAY" : "DAYS"} unitClass="text-[#a9c98f]" />
             {(lengthBench || userStats) && (
-              <Panel borderClass="border-[#1ed760]/40">
-                <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-                  <span className="text-xs font-black uppercase tracking-wider text-[#1ed760] flex items-center gap-1.5">
-                    <SoundwaveEqualizer className="h-3 text-[#1ed760]" />
+              <Panel borderClass="border-[#a9c98f]/40">
+                <div className="flex items-center justify-between border-b border-[#f8f5ec]/10 pb-2.5">
+                  <span className="text-xs font-black uppercase tracking-wider text-[#a9c98f] flex items-center gap-1.5">
+                    <RouteMotif className="h-3 text-[#a9c98f]" />
                     LONGEVITY BENCHMARK
                   </span>
                   {lengthBench && (
-                    <span className="rounded-full bg-[#1ed760] text-black font-black px-2.5 py-0.5 text-[10px] uppercase">
+                    <span className="rounded-full bg-[#a9c98f] text-[#16291f] font-black px-2.5 py-0.5 text-[10px] uppercase">
                       {formatBenchmarkBadge("length", lengthBench.percentile)}
                     </span>
                   )}
                 </div>
                 <div className={`mt-4 grid ${lengthBench && userStats ? "grid-cols-3" : "grid-cols-2"} gap-2.5 text-left`}>
-                  <StatTile label="Your Trip" value={`${daysCount} Days`} valueClass="text-[#1ed760]" />
+                  <StatTile label="Your Trip" value={`${daysCount} Days`} valueClass="text-[#a9c98f]" />
                   {userStats && (
-                    <StatTile label="Your Avg" value={`${userStats.userAvgLength.toFixed(1)} Days`} valueClass="text-[#1ed760]" />
+                    <StatTile label="Your Avg" value={`${userStats.userAvgLength.toFixed(1)} Days`} valueClass="text-[#a9c98f]" />
                   )}
                   {lengthBench && (
-                    <StatTile label="Waypoint Avg" value={`${lengthBench.platformAverage.toFixed(1)} Days`} valueClass="text-white" />
+                    <StatTile label="Waypoint Avg" value={`${lengthBench.platformAverage.toFixed(1)} Days`} valueClass="text-[#f8f5ec]" />
                   )}
                 </div>
                 {lengthBench?.rankMessage && (
-                  <p className="mt-4 text-xs font-bold text-white text-left">{lengthBench.rankMessage}</p>
+                  <p className="mt-4 text-xs font-bold text-[#f8f5ec] text-left">{lengthBench.rankMessage}</p>
                 )}
               </Panel>
             )}
@@ -1105,50 +1187,50 @@ export default function TripWrappedStory({
         id: "cost_vs_average",
         score: 65 + (extreme ? 15 : 0) + (targetBudgetUsd != null ? 5 : 0) + (spentUsd != null ? 10 : 0),
         topics: ["stats"],
-        theme: "from-[#0b1c05] via-[#163808] to-[#050f02]",
+        theme: "from-[#12291f] via-[#234a39] to-[#0b1711]",
         render: () => (
           <SlideFrame
             sticker={spentUsd != null && actualCostUsd != null ? "ESTIMATED VS. REAL COST" : spentUsd != null ? "WHAT YOU SPENT" : "ESTIMATED ITINERARY COST"}
-            stickerColor="bg-[#ffe869]" rotate="-rotate-1"
+            stickerColor="bg-[#e8c76a]" rotate="-rotate-1"
             kicker={spentUsd != null ? "What you really spent, from the costs the group logged" : "What your plan came to, per traveler"}
-            kickerClass="text-[#ffe869]">
-            <BigStat value={usd(headline)} unitClass="text-[#ffe869]" />
-            <Panel borderClass="border-[#ffe869]/40">
+            kickerClass="text-[#e8c76a]">
+            <BigStat value={usd(headline)} unitClass="text-[#e8c76a]" />
+            <Panel borderClass="border-[#e8c76a]/40">
               {costBench && (
-                <div className="flex items-center justify-between border-b border-white/10 pb-2.5 mb-4">
-                  <span className="text-xs font-black uppercase tracking-wider text-[#ffe869] flex items-center gap-1.5">
-                    <SoundwaveEqualizer className="h-3 text-[#ffe869]" />
+                <div className="flex items-center justify-between border-b border-[#f8f5ec]/10 pb-2.5 mb-4">
+                  <span className="text-xs font-black uppercase tracking-wider text-[#e8c76a] flex items-center gap-1.5">
+                    <RouteMotif className="h-3 text-[#e8c76a]" />
                     COST BENCHMARK
                   </span>
-                  <span className="rounded-full bg-[#ffe869] text-black font-black px-2.5 py-0.5 text-[10px] uppercase">
+                  <span className="rounded-full bg-[#e8c76a] text-[#16291f] font-black px-2.5 py-0.5 text-[10px] uppercase">
                     {formatBenchmarkBadge("cost", costBench.percentile)}
                   </span>
                 </div>
               )}
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-left">
                 {actualCostUsd != null && (
-                  <StatTile label="Estimated" value={usd(actualCostUsd)} valueClass={spentUsd != null ? "text-white" : "text-[#ffe869]"}
+                  <StatTile label="Estimated" value={usd(actualCostUsd)} valueClass={spentUsd != null ? "text-[#f8f5ec]" : "text-[#e8c76a]"}
                     note="The plan, per traveler" />
                 )}
                 {spentUsd != null && (
-                  <StatTile label="Actually spent" value={usd(spentUsd)} valueClass="text-[#ffe869]"
+                  <StatTile label="Actually spent" value={usd(spentUsd)} valueClass="text-[#e8c76a]"
                     note={versusNote ?? `Your share of ${spending!.expenses} logged ${spending!.expenses === 1 ? "cost" : "costs"}`} />
                 )}
                 {groupSpentUsd != null && spending!.travelers > 1 && (
-                  <StatTile label="Group total" value={usd(groupSpentUsd)} valueClass="text-white"
+                  <StatTile label="Group total" value={usd(groupSpentUsd)} valueClass="text-[#f8f5ec]"
                     note={`${spending!.travelers} travelers`} />
                 )}
-                <StatTile label="Per Day" value={usd(headline / daysCount)} valueClass="text-[#ffe869]" />
+                <StatTile label="Per Day" value={usd(headline / daysCount)} valueClass="text-[#e8c76a]" />
                 {targetBudgetUsd != null && (
                   <StatTile
                     label="Your Budget"
                     value={usd(targetBudgetUsd)}
-                    valueClass="text-[#ffe869]"
+                    valueClass="text-[#e8c76a]"
                     note={headline <= targetBudgetUsd ? "✓ Within budget" : "Over budget"}
                   />
                 )}
                 {costBench && (
-                  <StatTile label="Waypoint Avg" value={usd(costBench.platformAverage)} valueClass="text-white" />
+                  <StatTile label="Waypoint Avg" value={usd(costBench.platformAverage)} valueClass="text-[#f8f5ec]" />
                 )}
               </div>
             </Panel>
@@ -1163,35 +1245,35 @@ export default function TripWrappedStory({
         id: "highway_odometer",
         score: 75 + (distanceKm > 400 ? 15 : 0),
         topics: ["distance"],
-        theme: "from-[#021c24] via-[#043b4c] to-[#011117]",
+        theme: "from-[#13262a] via-[#24484b] to-[#0b1719]",
         render: () => (
-          <SlideFrame sticker="HIGHWAY ODOMETER" stickerColor="bg-[#00f0ff]" rotate="-rotate-2" kicker="Windows down, endless horizons" kickerClass="text-[#00f0ff]">
-            <BigStat value={distanceKm.toLocaleString()} unit="KM" unitClass="text-[#00f0ff]" />
-            <div className="mt-2 text-base font-black text-[#00f0ff]">
+          <SlideFrame sticker="HIGHWAY ODOMETER" stickerColor="bg-[#8ec5bd]" rotate="-rotate-2" kicker="Windows down, endless horizons" kickerClass="text-[#8ec5bd]">
+            <BigStat value={distanceKm.toLocaleString()} unit="KM" unitClass="text-[#8ec5bd]" />
+            <div className="mt-2 text-base font-black text-[#8ec5bd]">
               {Math.round(distanceKm / 1.609).toLocaleString()} miles on the road{driven?.roundTrip ? " · there and back" : ""}
             </div>
             {driven && driven.days.length > 1 && (
-              <Panel borderClass="border-[#00f0ff]/40">
+              <Panel borderClass="border-[#8ec5bd]/40">
                 <div className="space-y-2 text-left">
                   {driven.days.slice(0, 7).map((d) => (
-                    <div key={d.day} className="flex items-center justify-between gap-3 text-sm font-bold text-white">
+                    <div key={d.day} className="flex items-center justify-between gap-3 text-sm font-bold text-[#f8f5ec]">
                       <span className="min-w-0 truncate">Day {d.day} · {d.label}</span>
-                      <span className="shrink-0 text-[#00f0ff]">{d.km.toLocaleString()} km</span>
+                      <span className="shrink-0 text-[#8ec5bd]">{d.km.toLocaleString()} km</span>
                     </div>
                   ))}
                   {driven.days.length > 7 && (
-                    <p className="text-xs text-white/60">+ {driven.days.length - 7} more driving days</p>
+                    <p className="text-xs text-[#f8f5ec]/60">+ {driven.days.length - 7} more driving days</p>
                   )}
                 </div>
               </Panel>
             )}
             {distanceBench && (
-              <Panel borderClass="border-[#00f0ff]/40">
+              <Panel borderClass="border-[#8ec5bd]/40">
                 <div className="grid grid-cols-2 gap-3 text-left">
-                  <StatTile label="Your Drive" value={`${distanceKm.toLocaleString()} KM`} valueClass="text-[#00f0ff]" />
-                  <StatTile label="Waypoint Road Avg" value={`${Math.round(distanceBench.platformAverage).toLocaleString()} KM`} valueClass="text-white" />
+                  <StatTile label="Your Drive" value={`${distanceKm.toLocaleString()} KM`} valueClass="text-[#8ec5bd]" />
+                  <StatTile label="Waypoint Road Avg" value={`${Math.round(distanceBench.platformAverage).toLocaleString()} KM`} valueClass="text-[#f8f5ec]" />
                 </div>
-                <p className="mt-3 text-xs font-bold text-white text-left">
+                <p className="mt-3 text-xs font-bold text-[#f8f5ec] text-left">
                   {formatBenchmarkBadge("distance", distanceBench.percentile)}
                   {distanceBench.rankMessage ? ` · ${distanceBench.rankMessage}` : ""}
                 </p>
@@ -1208,28 +1290,28 @@ export default function TripWrappedStory({
         id: "distance_flown",
         score: 80 + (flown.km > 3000 ? 10 : 0),
         topics: ["distance"],
-        theme: "from-[#06122e] via-[#0c2459] to-[#030a1a]",
+        theme: "from-[#1c1a2a] via-[#383250] to-[#100f19]",
         render: () => (
-          <SlideFrame sticker="✈️ AIR MILES" stickerColor="bg-[#7dd3fc]" rotate="rotate-1" kicker="You took to the skies" kickerClass="text-[#7dd3fc]">
-            <BigStat value={flown.km.toLocaleString()} unit="KM" unitClass="text-[#7dd3fc]" />
-            <div className="mt-2 text-base font-black text-[#7dd3fc]">
+          <SlideFrame sticker="✈️ AIR MILES" stickerColor="bg-[#a3c8d3]" rotate="rotate-1" kicker="You took to the skies" kickerClass="text-[#a3c8d3]">
+            <BigStat value={flown.km.toLocaleString()} unit="KM" unitClass="text-[#a3c8d3]" />
+            <div className="mt-2 text-base font-black text-[#a3c8d3]">
               {flown.roundTrip ? "flown there and back" : "flown"} · {Math.round(flown.km / 1.609).toLocaleString()} miles
             </div>
-            <Panel borderClass="border-[#7dd3fc]/40">
+            <Panel borderClass="border-[#a3c8d3]/40">
               <div className="space-y-2 text-left">
                 {flown.legs.slice(0, 8).map((leg, i) => (
-                  <div key={i} className="flex items-center justify-between text-sm font-bold text-white">
+                  <div key={i} className="flex items-center justify-between text-sm font-bold text-[#f8f5ec]">
                     <span className="font-mono">
                       {leg.from} → {leg.to}
-                      <span className="ml-2 font-sans text-[10px] uppercase tracking-wider text-white/50">
+                      <span className="ml-2 font-sans text-[10px] uppercase tracking-wider text-[#f8f5ec]/50">
                         {leg.part === "out" ? "Out" : leg.part === "home" ? "Home" : "Between stops"}
                       </span>
                     </span>
-                    <span className="text-[#7dd3fc]">{leg.km.toLocaleString()} km</span>
+                    <span className="text-[#a3c8d3]">{leg.km.toLocaleString()} km</span>
                   </div>
                 ))}
               </div>
-              {flown.airline && <p className="mt-3 text-xs text-white/70 text-left">Flying {flown.airline}</p>}
+              {flown.airline && <p className="mt-3 text-xs text-[#f8f5ec]/70 text-left">Flying {flown.airline}</p>}
             </Panel>
           </SlideFrame>
         ),
@@ -1242,33 +1324,33 @@ export default function TripWrappedStory({
         id: "travel_dna",
         score: 77,
         topics: ["plan"],
-        theme: "from-[#21023b] via-[#3a0666] to-[#120121]",
+        theme: "from-[#1c1a2a] via-[#383250] to-[#100f19]",
         render: () => (
-          <SlideFrame sticker="YOUR TRAVEL DNA" stickerColor="bg-[#ff007f]" rotate="rotate-1" kicker="Your trip had its own frequency" kickerClass="text-[#ff007f]">
-            <Panel borderClass="border-[#ff007f]/50">
+          <SlideFrame sticker="YOUR TRAVEL DNA" stickerColor="bg-[#e07a4f]" rotate="rotate-1" kicker="Your trip had its own frequency" kickerClass="text-[#e07a4f]">
+            <Panel borderClass="border-[#e07a4f]/50">
               <div className="flex items-center gap-3.5">
                 <span className="text-5xl sm:text-6xl">{travelerPersona.emoji}</span>
                 <div className="text-left">
-                  <div className="text-[10px] font-black uppercase tracking-widest text-[#ff007f]">Travel Archetype</div>
-                  <h3 className="text-2xl sm:text-3xl font-black text-white leading-tight">{travelerPersona.title}</h3>
+                  <div className="text-[10px] font-black uppercase tracking-widest text-[#e07a4f]">Travel Archetype</div>
+                  <h3 className="text-2xl sm:text-3xl font-black text-[#f8f5ec] leading-tight">{travelerPersona.title}</h3>
                 </div>
               </div>
-              <p className="mt-3 text-left text-xs sm:text-sm text-white/90 italic border-l-2 border-[#ff007f] pl-3 py-0.5">
+              <p className="mt-3 text-left text-xs sm:text-sm text-[#f8f5ec]/90 italic border-l-2 border-[#e07a4f] pl-3 py-0.5">
                 &ldquo;{travelerPersona.tagline}&rdquo;
               </p>
             </Panel>
             <div className="mt-5 w-full space-y-2">
               {topCategories.map((cat, idx) => (
-                <div key={cat.label} className="rounded-xl bg-black/80 border border-white/10 p-2.5 sm:p-3">
-                  <div className="flex items-center justify-between text-xs sm:text-sm font-bold text-white mb-1.5">
+                <div key={cat.label} className="rounded-xl bg-[#0b1711]/80 border border-[#f8f5ec]/10 p-2.5 sm:p-3">
+                  <div className="flex items-center justify-between text-xs sm:text-sm font-bold text-[#f8f5ec] mb-1.5">
                     <span className="flex items-center gap-2">
-                      <span className="rounded-sm px-1.5 py-0.5 text-[10px] font-black bg-[#ff007f] text-black">#{idx + 1}</span>
+                      <span className="rounded-sm px-1.5 py-0.5 text-[10px] font-black bg-[#e07a4f] text-[#16291f]">#{idx + 1}</span>
                       <span>{cat.icon}</span>
                       <span className="font-black">{cat.label}</span>
                     </span>
                     <span className="font-black">{cat.count} · {cat.percent}%</span>
                   </div>
-                  <Bar percent={cat.percent} barClass="bg-[#ff007f]" />
+                  <Bar percent={cat.percent} barClass="bg-[#e07a4f]" />
                 </div>
               ))}
             </div>
@@ -1283,14 +1365,14 @@ export default function TripWrappedStory({
         id: "pace_vs_average",
         score: 55 + (Number(stopsPerDay) >= 3 ? 15 : 0) + (activityBench ? 5 : 0),
         topics: ["plan"],
-        theme: "from-[#2c0e02] via-[#521904] to-[#170701]",
+        theme: "from-[#2b1810] via-[#5a2e17] to-[#170c07]",
         render: () => (
-          <SlideFrame sticker="EXPLORATION INTENSITY" stickerColor="bg-[#ff5e00]" rotate="rotate-2" kicker="You didn&rsquo;t come to sit still" kickerClass="text-[#ff8c42]">
-            <BigStat value={totalStops} unit="STOPS" unitClass="text-[#ff5e00]" />
-            <div className="mt-2 text-base sm:text-lg font-black text-[#ff8c42]">{stopsPerDay} planned a day</div>
+          <SlideFrame sticker="EXPLORATION INTENSITY" stickerColor="bg-[#d6693a]" rotate="rotate-2" kicker="You didn&rsquo;t come to sit still" kickerClass="text-[#e59a62]">
+            <BigStat value={totalStops} unit="STOPS" unitClass="text-[#d6693a]" />
+            <div className="mt-2 text-base sm:text-lg font-black text-[#e59a62]">{stopsPerDay} planned a day</div>
             {activityBench && (
-              <Panel borderClass="border-[#ff5e00]/40">
-                <p className="text-sm font-bold text-white/90 text-left">
+              <Panel borderClass="border-[#d6693a]/40">
+                <p className="text-sm font-bold text-[#f8f5ec]/90 text-left">
                   {formatBenchmarkBadge("activities", activityBench.percentile)}: the average Waypoint trip plans{" "}
                   {activityBench.platformAverage.toFixed(1)} stops.
                 </p>
@@ -1307,11 +1389,11 @@ export default function TripWrappedStory({
         id: "culinary_odyssey",
         score: 55 + Math.min(15, diningCount * 2),
         topics: ["plan"],
-        theme: "from-[#2b1202] via-[#522104] to-[#140801]",
+        theme: "from-[#2b1810] via-[#5a2e17] to-[#170c07]",
         render: () => (
-          <SlideFrame sticker="🍜 FLAVOR RADAR" stickerColor="bg-[#ff7700]" rotate="-rotate-2" kicker="Your appetite had its own itinerary" kickerClass="text-[#ffaa44]">
-            <BigStat value={diningCount} unit="FOOD STOPS" unitClass="text-[#ff7700]" />
-            <div className="mt-2 text-base font-black text-[#ffaa44]">
+          <SlideFrame sticker="🍜 FLAVOR RADAR" stickerColor="bg-[#d6693a]" rotate="-rotate-2" kicker="Your appetite had its own itinerary" kickerClass="text-[#e8ae6e]">
+            <BigStat value={diningCount} unit="FOOD STOPS" unitClass="text-[#d6693a]" />
+            <div className="mt-2 text-base font-black text-[#e8ae6e]">
               {(diningCount / daysCount).toFixed(1)} a day on your plan
             </div>
           </SlideFrame>
@@ -1325,12 +1407,12 @@ export default function TripWrappedStory({
         id: "field_reviews",
         score: 70 + Math.min(15, completedCount),
         topics: ["checkins"],
-        theme: "from-[#051a3a] via-[#09326e] to-[#020e21]",
+        theme: "from-[#1c1a2a] via-[#383250] to-[#100f19]",
         render: () => (
-          <SlideFrame sticker="FIELD CHECK-INS" stickerColor="bg-[#00f0ff]" rotate="-rotate-1" kicker="Checked off in the wild" kickerClass="text-[#00f0ff]">
-            <BigStat value={completedCount} unit={completedCount === 1 ? "STOP" : "STOPS"} unitClass="text-[#00f0ff]" />
+          <SlideFrame sticker="FIELD CHECK-INS" stickerColor="bg-[#8ec5bd]" rotate="-rotate-1" kicker="Checked off in the wild" kickerClass="text-[#8ec5bd]">
+            <BigStat value={completedCount} unit={completedCount === 1 ? "STOP" : "STOPS"} unitClass="text-[#8ec5bd]" />
             {avgRating && (
-              <div className="mt-2 text-sm font-bold text-[#00f0ff]">
+              <div className="mt-2 text-sm font-bold text-[#8ec5bd]">
                 ⭐ {avgRating} average across {totalReviews} {totalReviews === 1 ? "review" : "reviews"}
               </div>
             )}
@@ -1344,15 +1426,15 @@ export default function TripWrappedStory({
         id: "checkoff_mastery",
         score: 60 + (completionRate >= 90 ? 20 : completionRate >= 70 ? 10 : 0),
         topics: ["checkins"],
-        theme: "from-[#021f18] via-[#053d2f] to-[#01140f]",
+        theme: "from-[#13262a] via-[#24484b] to-[#0b1719]",
         render: () => (
-          <SlideFrame sticker="ITINERARY COMPLETION" stickerColor="bg-[#1ed760]" rotate="-rotate-2" kicker="How much of the plan you lived" kickerClass="text-[#1ed760]">
-            <BigStat value={`${completionRate}%`} unitClass="text-[#1ed760]" />
-            <Panel borderClass="border-[#1ed760]/40">
-              <div className="text-sm text-white/90 text-left">
+          <SlideFrame sticker="ITINERARY COMPLETION" stickerColor="bg-[#a9c98f]" rotate="-rotate-2" kicker="How much of the plan you lived" kickerClass="text-[#a9c98f]">
+            <BigStat value={`${completionRate}%`} unitClass="text-[#a9c98f]" />
+            <Panel borderClass="border-[#a9c98f]/40">
+              <div className="text-sm text-[#f8f5ec]/90 text-left">
                 {completedCount} of {totalStops} planned stops checked off.
               </div>
-              <div className="mt-3"><Bar percent={completionRate} barClass="bg-[#1ed760]" /></div>
+              <div className="mt-3"><Bar percent={completionRate} barClass="bg-[#a9c98f]" /></div>
             </Panel>
           </SlideFrame>
         ),
@@ -1364,16 +1446,16 @@ export default function TripWrappedStory({
         id: "busiest_day",
         score: 72 + Math.min(10, busiestDay.names.length),
         topics: ["checkins"],
-        theme: "from-[#1f0a33] via-[#3b1466] to-[#0f051a]",
+        theme: "from-[#1c1a2a] via-[#383250] to-[#100f19]",
         render: () => (
-          <SlideFrame sticker="⚡ YOUR BIGGEST DAY" stickerColor="bg-[#a78bfa]" rotate="rotate-1" kicker={`Day ${busiestDay.day} was nonstop`} kickerClass="text-[#a78bfa]">
-            <BigStat value={busiestDay.names.length} unit="STOPS" unitClass="text-[#a78bfa]" />
-            <Panel borderClass="border-[#a78bfa]/40">
-              <ol className="space-y-1.5 text-left text-sm font-bold text-white">
+          <SlideFrame sticker="⚡ YOUR BIGGEST DAY" stickerColor="bg-[#b9a7d8]" rotate="rotate-1" kicker={`Day ${busiestDay.day} was nonstop`} kickerClass="text-[#b9a7d8]">
+            <BigStat value={busiestDay.names.length} unit="STOPS" unitClass="text-[#b9a7d8]" />
+            <Panel borderClass="border-[#b9a7d8]/40">
+              <ol className="space-y-1.5 text-left text-sm font-bold text-[#f8f5ec]">
                 {busiestDay.names.slice(0, 6).map((n, i) => (
-                  <li key={i}><span className="text-[#a78bfa] mr-2">{i + 1}.</span>{n}</li>
+                  <li key={i}><span className="text-[#b9a7d8] mr-2">{i + 1}.</span>{n}</li>
                 ))}
-                {busiestDay.names.length > 6 && <li className="text-white/60">and {busiestDay.names.length - 6} more</li>}
+                {busiestDay.names.length > 6 && <li className="text-[#f8f5ec]/60">and {busiestDay.names.length - 6} more</li>}
               </ol>
             </Panel>
           </SlideFrame>
@@ -1397,34 +1479,34 @@ export default function TripWrappedStory({
     ) => {
       const info = placeInfo(name);
       const photo = photoOf(name);
-      const accent = good ? "#ffe869" : "#ff3366";
+      const accent = good ? "#e8c76a" : "#d9694f";
       list.push({
         id,
         score,
         topics,
         theme,
         render: () => (
-          <SlideFrame sticker={sticker} stickerColor={good ? "bg-[#ffe869]" : "bg-[#ff3366]"} rotate={good ? "rotate-1" : "rotate-2"} kicker={kicker} kickerClass={good ? "text-[#ffe869]" : "text-[#ff3366]"}>
-            <h2 className="mt-2 text-3xl sm:text-5xl font-black text-white leading-tight tracking-tight">{name}</h2>
+          <SlideFrame sticker={sticker} stickerColor={good ? "bg-[#e8c76a]" : "bg-[#d9694f]"} rotate={good ? "rotate-1" : "rotate-2"} kicker={kicker} kickerClass={good ? "text-[#e8c76a]" : "text-[#d9694f]"}>
+            <h2 className="mt-2 text-3xl sm:text-5xl font-black text-[#f8f5ec] leading-tight tracking-tight">{name}</h2>
             {photo ? (
               <div className="mt-4 w-full max-w-md"><WrappedPhotoPreview tripId={trip.id} photo={photo} /></div>
             ) : info ? (
-              <div className="mt-4 w-full max-w-md overflow-hidden rounded-2xl border-2 border-white/20 aspect-video relative bg-black/50">
+              <div className="mt-4 w-full max-w-md overflow-hidden rounded-2xl border-2 border-[#f8f5ec]/20 aspect-video relative bg-[#0b1711]/50">
                 <PlaceImage name={name} lat={info.lat} lng={info.lng} imageUrl={info.imageUrl} className="h-full w-full object-cover" />
               </div>
             ) : null}
-            <Panel borderClass={good ? "border-[#ffe869]/50" : "border-[#ff3366]/50"}>
-              <div className="flex items-center justify-between flex-wrap gap-2 border-b border-white/10 pb-3">
+            <Panel borderClass={good ? "border-[#e8c76a]/50" : "border-[#d9694f]/50"}>
+              <div className="flex items-center justify-between flex-wrap gap-2 border-b border-[#f8f5ec]/10 pb-3">
                 <span className="text-sm font-black" style={{ color: accent }}>
                   {"★".repeat(Math.round(stars))}{"☆".repeat(5 - Math.round(stars))}
-                  <span className="ml-1.5 text-xs text-white">{stars.toFixed(1)} / 5</span>
+                  <span className="ml-1.5 text-xs text-[#f8f5ec]">{stars.toFixed(1)} / 5</span>
                 </span>
-                <span className="text-xs text-white/70">{footer}</span>
+                <span className="text-xs text-[#f8f5ec]/70">{footer}</span>
               </div>
               {quote?.text.trim() && (
-                <blockquote className="mt-4 text-base sm:text-lg font-bold text-white italic leading-relaxed text-left border-l-4 pl-4 py-1" style={{ borderColor: accent }}>
+                <blockquote className="mt-4 text-base sm:text-lg font-bold text-[#f8f5ec] italic leading-relaxed text-left border-l-4 pl-4 py-1" style={{ borderColor: accent }}>
                   &ldquo;{quote.text.trim()}&rdquo;
-                  {quote.by && <span className="block mt-1 not-italic text-xs text-white/60">{quote.by}</span>}
+                  {quote.by && <span className="block mt-1 not-italic text-xs text-[#f8f5ec]/60">{quote.by}</span>}
                 </blockquote>
               )}
             </Panel>
@@ -1435,19 +1517,19 @@ export default function TripWrappedStory({
 
     const { best, worst } = personalReviews;
     if (best) {
-      reviewSlide("best_review", 90 + (best.text.trim().length > 40 ? 5 : 0), ["reviews"], "from-[#051630] via-[#0b2f6b] to-[#030e1f]",
+      reviewSlide("best_review", 90 + (best.text.trim().length > 40 ? 5 : 0), ["reviews"], "from-[#1c1a2a] via-[#383250] to-[#100f19]",
         "⭐ YOUR TOP SPOT", "One spot stole the show", true, best.placeName, best.stars,
         { text: best.text }, best.day ? `Day ${best.day}` : "Your review");
     }
     if (worst) {
-      reviewSlide("worst_review", 86, ["reviews"], "from-[#2b0509] via-[#4d0912] to-[#170205]",
+      reviewSlide("worst_review", 86, ["reviews"], "from-[#2b1810] via-[#5a2e17] to-[#170c07]",
         "😅 THE MISADVENTURE", "Every playlist has a skip", false, worst.placeName, worst.stars,
         { text: worst.text }, worst.day ? `Day ${worst.day}` : "Your review");
     }
     if (groupReviews.best) {
       const p = groupReviews.best;
       const top = [...p.reviews].sort((a, b) => b.stars - a.stars || b.text.length - a.text.length)[0];
-      reviewSlide("group_best_review", 88, ["reviews", "group"], "from-[#0a2a12] via-[#14532d] to-[#04150a]",
+      reviewSlide("group_best_review", 88, ["reviews", "group"], "from-[#12291f] via-[#234a39] to-[#0b1711]",
         "🏆 THE GROUP'S FAVORITE", `${p.reviewers} of you agreed`, true, p.name, p.average,
         { text: top.text, by: top.uid === myUid ? "You" : top.username ? `@${top.username}` : null },
         `${p.count} reviews`);
@@ -1455,7 +1537,7 @@ export default function TripWrappedStory({
     if (groupReviews.worst) {
       const p = groupReviews.worst;
       const low = [...p.reviews].sort((a, b) => a.stars - b.stars || b.text.length - a.text.length)[0];
-      reviewSlide("group_worst_review", 84, ["reviews", "group"], "from-[#2a1205] via-[#5c2408] to-[#150802]",
+      reviewSlide("group_worst_review", 84, ["reviews", "group"], "from-[#2b1810] via-[#5a2e17] to-[#170c07]",
         "👎 THE GROUP'S LETDOWN", "The group verdict is in", false, p.name, p.average,
         { text: low.text, by: low.uid === myUid ? "You" : low.username ? `@${low.username}` : null },
         `${p.count} reviews`);
@@ -1470,19 +1552,19 @@ export default function TripWrappedStory({
         id: "fan_favorite",
         score: 86 + (fanFavorite.count > 1 ? 6 : 0),
         topics: fanFavorite.count > 1 ? ["reviews", "group"] : ["reviews"],
-        theme: "from-[#2a0517] via-[#5c0a33] to-[#14020b]",
+        theme: "from-[#2a181b] via-[#56303a] to-[#170d10]",
         render: () => (
-          <SlideFrame sticker="❤️ FAN FAVORITE" stickerColor="bg-[#ff007f]" rotate="rotate-1"
+          <SlideFrame sticker="❤️ FAN FAVORITE" stickerColor="bg-[#e07a4f]" rotate="rotate-1"
             kicker={fanFavorite.count > 1 ? `${fanFavorite.count} of you picked it as the best of the trip` : "Picked as the best of the trip"}
-            kickerClass="text-[#ff7aa8]">
-            <div className="mt-4 text-4xl sm:text-6xl font-black tracking-tight text-white leading-tight">{fanFavorite.name}</div>
-            {fanFavorite.day != null && <div className="mt-2 text-sm font-bold text-white/60">Day {fanFavorite.day}</div>}
-            <Panel borderClass="border-[#ff007f]/40">
-              <div className="text-[10px] uppercase font-black tracking-wider text-white/50">Picked by</div>
-              <div className="mt-1 text-base sm:text-lg font-extrabold text-[#ff7aa8]">{pickers.join(", ")}</div>
+            kickerClass="text-[#e7a08c]">
+            <div className="mt-4 text-4xl sm:text-6xl font-black tracking-tight text-[#f8f5ec] leading-tight">{fanFavorite.name}</div>
+            {fanFavorite.day != null && <div className="mt-2 text-sm font-bold text-[#f8f5ec]/60">Day {fanFavorite.day}</div>}
+            <Panel borderClass="border-[#e07a4f]/40">
+              <div className="text-[10px] uppercase font-black tracking-wider text-[#f8f5ec]/50">Picked by</div>
+              <div className="mt-1 text-base sm:text-lg font-extrabold text-[#e7a08c]">{pickers.join(", ")}</div>
               {ownOther && (
-                <div className="mt-3 text-sm font-bold text-white/70">
-                  Your own favorite: <span className="text-white">{ownOther.favoriteName}</span>
+                <div className="mt-3 text-sm font-bold text-[#f8f5ec]/70">
+                  Your own favorite: <span className="text-[#f8f5ec]">{ownOther.favoriteName}</span>
                 </div>
               )}
             </Panel>
@@ -1497,13 +1579,13 @@ export default function TripWrappedStory({
         id: "photo_gallery",
         score: 75 + Math.min(15, Math.floor(photos.length / 2)),
         topics: ["photos"],
-        theme: "from-[#1c0429] via-[#380854] to-[#0e0214]",
+        theme: "from-[#1c1a2a] via-[#383250] to-[#100f19]",
         render: () => (
-          <SlideFrame sticker="VISUAL MEMORIES" stickerColor="bg-[#c084fc]" rotate="rotate-2" kicker="Your trip, frame by frame" kickerClass="text-[#c084fc]">
-            <BigStat value={photos.length} unit="PHOTOS" unitClass="text-[#c084fc]" />
+          <SlideFrame sticker="VISUAL MEMORIES" stickerColor="bg-[#c3aedd]" rotate="rotate-2" kicker="Your trip, frame by frame" kickerClass="text-[#c3aedd]">
+            <BigStat value={photos.length} unit="PHOTOS" unitClass="text-[#c3aedd]" />
             <WrappedGalleryGrid tripId={trip.id} photos={photos} />
             {photoBench?.rankMessage && (
-              <div className="mt-3 text-xs text-[#c084fc] text-center font-bold">{photoBench.rankMessage}</div>
+              <div className="mt-3 text-xs text-[#c3aedd] text-center font-bold">{photoBench.rankMessage}</div>
             )}
           </SlideFrame>
         ),
@@ -1515,19 +1597,19 @@ export default function TripWrappedStory({
         id: "places_photographed",
         score: 78 + Math.min(10, photoPlaces.length),
         topics: ["photos"],
-        theme: "from-[#032a2a] via-[#065555] to-[#011616]",
+        theme: "from-[#13262a] via-[#24484b] to-[#0b1719]",
         render: () => (
-          <SlideFrame sticker="🗺️ PHOTO MAP" stickerColor="bg-[#2dd4bf]" rotate="-rotate-1" kicker="Everywhere your camera came along" kickerClass="text-[#2dd4bf]">
-            <BigStat value={photoPlaces.length} unit="PLACES" unitClass="text-[#2dd4bf]" />
-            <Panel borderClass="border-[#2dd4bf]/40">
-              <ul className="space-y-1.5 text-left text-sm font-bold text-white">
+          <SlideFrame sticker="🗺️ PHOTO MAP" stickerColor="bg-[#8fc4b0]" rotate="-rotate-1" kicker="Everywhere your camera came along" kickerClass="text-[#8fc4b0]">
+            <BigStat value={photoPlaces.length} unit="PLACES" unitClass="text-[#8fc4b0]" />
+            <Panel borderClass="border-[#8fc4b0]/40">
+              <ul className="space-y-1.5 text-left text-sm font-bold text-[#f8f5ec]">
                 {photoPlaces.slice(0, 6).map((p) => (
                   <li key={p.name} className="flex justify-between gap-3">
                     <span className="truncate">📍 {p.name}</span>
-                    <span className="shrink-0 text-[#2dd4bf]">{p.count} {p.count === 1 ? "photo" : "photos"}</span>
+                    <span className="shrink-0 text-[#8fc4b0]">{p.count} {p.count === 1 ? "photo" : "photos"}</span>
                   </li>
                 ))}
-                {photoPlaces.length > 6 && <li className="text-white/60">and {photoPlaces.length - 6} more</li>}
+                {photoPlaces.length > 6 && <li className="text-[#f8f5ec]/60">and {photoPlaces.length - 6} more</li>}
               </ul>
             </Panel>
           </SlideFrame>
@@ -1541,12 +1623,12 @@ export default function TripWrappedStory({
         id: "photo_hotspot",
         score: 80 + Math.min(10, hotspot.count),
         topics: ["photos"],
-        theme: "from-[#28052e] via-[#4d0957] to-[#140217]",
+        theme: "from-[#2a181b] via-[#56303a] to-[#170d10]",
         render: () => (
-          <SlideFrame sticker="📸 SHUTTER MAGNET" stickerColor="bg-[#ff007f]" rotate="-rotate-1" kicker="Your camera worked overtime here" kickerClass="text-[#ff007f]">
-            <h2 className="mt-2 text-3xl sm:text-5xl font-black text-white leading-tight tracking-tight">{hotspot.name}</h2>
-            <Panel borderClass="border-[#ff007f]/50">
-              <span className="rounded-full bg-[#ff007f] text-black font-black px-3 py-1 text-xs uppercase tracking-wide">
+          <SlideFrame sticker="📸 SHUTTER MAGNET" stickerColor="bg-[#e07a4f]" rotate="-rotate-1" kicker="Your camera worked overtime here" kickerClass="text-[#e07a4f]">
+            <h2 className="mt-2 text-3xl sm:text-5xl font-black text-[#f8f5ec] leading-tight tracking-tight">{hotspot.name}</h2>
+            <Panel borderClass="border-[#e07a4f]/50">
+              <span className="rounded-full bg-[#e07a4f] text-[#16291f] font-black px-3 py-1 text-xs uppercase tracking-wide">
                 {hotspot.count} photos taken here
               </span>
               <WrappedPhotoPreview tripId={trip.id} photo={hotspot.sample} />
@@ -1563,12 +1645,12 @@ export default function TripWrappedStory({
         id: "final_thoughts",
         score: 84 + (myFinal.text.trim().length > 80 ? 4 : 0),
         topics: ["journal"],
-        theme: "from-[#1a1205] via-[#3d2a0a] to-[#0d0902]",
+        theme: "from-[#2b1810] via-[#5a2e17] to-[#170c07]",
         render: () => (
-          <SlideFrame sticker="🖋️ FINAL THOUGHTS" stickerColor="bg-[#fbbf24]" rotate="-rotate-1"
-            kicker="The last page of your journal" kickerClass="text-[#fbbf24]">
-            <Panel borderClass="border-[#fbbf24]/40">
-              <p className="text-base sm:text-xl font-bold italic leading-relaxed text-white whitespace-pre-line">
+          <SlideFrame sticker="🖋️ FINAL THOUGHTS" stickerColor="bg-[#e2b65a]" rotate="-rotate-1"
+            kicker="The last page of your journal" kickerClass="text-[#e2b65a]">
+            <Panel borderClass="border-[#e2b65a]/40">
+              <p className="text-base sm:text-xl font-bold italic leading-relaxed text-[#f8f5ec] whitespace-pre-line">
                 &ldquo;{myFinal.text.trim()}&rdquo;
               </p>
             </Panel>
@@ -1584,16 +1666,16 @@ export default function TripWrappedStory({
         id: "most_journaled_day",
         score: 85,
         topics: ["journal"],
-        theme: "from-[#2b2105] via-[#57430a] to-[#151002]",
+        theme: "from-[#262012] via-[#4a3d1c] to-[#15110a]",
         render: () => (
-          <SlideFrame sticker="📓 DEAR DIARY" stickerColor="bg-[#fbbf24]" rotate="rotate-1" kicker="The day you couldn&rsquo;t stop writing" kickerClass="text-[#fbbf24]">
-            <BigStat value={`Day ${journalDay.day}`} unitClass="text-[#fbbf24]" />
-            <div className="mt-2 text-base font-black text-[#fbbf24]">{journalDay.entries.length} journal entries</div>
-            <Panel borderClass="border-[#fbbf24]/40">
-              <blockquote className="text-base font-bold text-white italic leading-relaxed text-left border-l-4 border-[#fbbf24] pl-4 py-1 line-clamp-6">
+          <SlideFrame sticker="📓 DEAR DIARY" stickerColor="bg-[#e2b65a]" rotate="rotate-1" kicker="The day you couldn&rsquo;t stop writing" kickerClass="text-[#e2b65a]">
+            <BigStat value={`Day ${journalDay.day}`} unitClass="text-[#e2b65a]" />
+            <div className="mt-2 text-base font-black text-[#e2b65a]">{journalDay.entries.length} journal entries</div>
+            <Panel borderClass="border-[#e2b65a]/40">
+              <blockquote className="text-base font-bold text-[#f8f5ec] italic leading-relaxed text-left border-l-4 border-[#e2b65a] pl-4 py-1 line-clamp-6">
                 &ldquo;{excerpt.text.trim()}&rdquo;
               </blockquote>
-              <div className="mt-2 text-xs text-white/60 text-left">
+              <div className="mt-2 text-xs text-[#f8f5ec]/60 text-left">
                 {excerpt.createdBy === myUid ? "You" : excerpt.createdByUsername ? `@${excerpt.createdByUsername}` : ""}
                 {excerpt.location?.name ? ` · ${excerpt.location.name}` : ""}
               </div>
@@ -1608,11 +1690,11 @@ export default function TripWrappedStory({
         id: "journal_words",
         score: 70 + (journalStats.words >= 300 ? 10 : 0),
         topics: ["journal"],
-        theme: "from-[#1a1305] via-[#3d2e0b] to-[#0d0902]",
+        theme: "from-[#262012] via-[#4a3d1c] to-[#15110a]",
         render: () => (
-          <SlideFrame sticker="✍️ THE STORYTELLER" stickerColor="bg-[#fde68a]" rotate="-rotate-2" kicker="Your trip, in your own words" kickerClass="text-[#fde68a]">
-            <BigStat value={journalStats.words.toLocaleString()} unit="WORDS" unitClass="text-[#fde68a]" />
-            <div className="mt-2 text-base font-black text-[#fde68a]">
+          <SlideFrame sticker="✍️ THE STORYTELLER" stickerColor="bg-[#f3e8c0]" rotate="-rotate-2" kicker="Your trip, in your own words" kickerClass="text-[#f3e8c0]">
+            <BigStat value={journalStats.words.toLocaleString()} unit="WORDS" unitClass="text-[#f3e8c0]" />
+            <div className="mt-2 text-base font-black text-[#f3e8c0]">
               across {journalStats.entries} entries{journalStats.days > 0 ? ` on ${journalStats.days} ${journalStats.days === 1 ? "day" : "days"}` : ""}
             </div>
           </SlideFrame>
@@ -1656,16 +1738,16 @@ export default function TripWrappedStory({
                   const pct = Math.round((m.count / total) * 100);
                   return (
                     <div key={m.uid} className="space-y-1">
-                      <div className="flex justify-between text-xs font-bold text-white">
-                        <span className={m.isMe ? color.text : "text-white/80"}>
+                      <div className="flex justify-between text-xs font-bold text-[#f8f5ec]">
+                        <span className={m.isMe ? color.text : "text-[#f8f5ec]/80"}>
                           {idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : "•"} {m.name}
                         </span>
-                        <span className="text-white/70 font-mono text-[11px]">
+                        <span className="text-[#f8f5ec]/70 font-mono text-[11px]">
                           {m.count} {unit(m.count)}
                           {showStars && m.count > 0 ? ` • ${((m.starsSum ?? 0) / m.count).toFixed(1)}★` : ""} ({pct}%)
                         </span>
                       </div>
-                      <Bar percent={pct} barClass={m.isMe ? color.bg : "bg-white/40"} />
+                      <Bar percent={pct} barClass={m.isMe ? color.bg : "bg-[#f8f5ec]/40"} />
                     </div>
                   );
                 })}
@@ -1677,18 +1759,18 @@ export default function TripWrappedStory({
     };
 
     if (groupBoards && groupBoards.photos.length >= 2) {
-      leaderboardSlide("group_photo_mvp", 82, ["group", "photos"], "from-[#1a0033] via-[#3b0764] to-[#120024]",
-        "SQUAD SHUTTERBUG", "Who filled the album", { text: "text-[#d946ef]", bg: "bg-[#d946ef]", border: "border-[#d946ef]/40" },
+      leaderboardSlide("group_photo_mvp", 82, ["group", "photos"], "from-[#1c1a2a] via-[#383250] to-[#100f19]",
+        "SQUAD SHUTTERBUG", "Who filled the album", { text: "text-[#c993b8]", bg: "bg-[#c993b8]", border: "border-[#c993b8]/40" },
         groupBoards.photos, (n) => (n === 1 ? "photo" : "photos"));
     }
     if (groupBoards && groupBoards.checkoffs.length >= 2) {
-      leaderboardSlide("group_checkoffs", 80, ["group", "checkins"], "from-[#002b1f] via-[#064e3b] to-[#011a13]",
-        "SQUAD TRAILBLAZER", "Who checked off the most", { text: "text-[#10b981]", bg: "bg-[#10b981]", border: "border-[#10b981]/40" },
+      leaderboardSlide("group_checkoffs", 80, ["group", "checkins"], "from-[#13262a] via-[#24484b] to-[#0b1719]",
+        "SQUAD TRAILBLAZER", "Who checked off the most", { text: "text-[#7fae7b]", bg: "bg-[#7fae7b]", border: "border-[#7fae7b]/40" },
         groupBoards.checkoffs, (n) => (n === 1 ? "stop" : "stops"));
     }
     if (groupBoards && groupBoards.reviews.length >= 2) {
-      leaderboardSlide("group_reviews", 81, ["group", "reviews"], "from-[#1f1600] via-[#451a03] to-[#120700]",
-        "TASTE ARCHITECT", "The group's critics", { text: "text-[#f59e0b]", bg: "bg-[#f59e0b]", border: "border-[#f59e0b]/40" },
+      leaderboardSlide("group_reviews", 81, ["group", "reviews"], "from-[#2b1810] via-[#5a2e17] to-[#170c07]",
+        "TASTE ARCHITECT", "The group's critics", { text: "text-[#d4a344]", bg: "bg-[#d4a344]", border: "border-[#d4a344]/40" },
         groupBoards.reviews, (n) => (n === 1 ? "review" : "reviews"), true);
     }
     if (squad.length >= 2 && squad.some((p) => p.role)) {
@@ -1696,19 +1778,19 @@ export default function TripWrappedStory({
         id: "group_squad_archetypes",
         score: 83,
         topics: ["group"],
-        theme: "from-[#2b1e00] via-[#5c3e03] to-[#1a1200]",
+        theme: "from-[#2b1810] via-[#5a2e17] to-[#170c07]",
         render: () => (
-          <SlideFrame sticker="SQUAD SUPERLATIVES" stickerColor="bg-[#eab308]" rotate="-rotate-2" kicker="What everyone brought to the trip" kickerClass="text-[#eab308]">
+          <SlideFrame sticker="SQUAD SUPERLATIVES" stickerColor="bg-[#d9b653]" rotate="-rotate-2" kicker="What everyone brought to the trip" kickerClass="text-[#d9b653]">
             <div className="mt-4 grid w-full grid-cols-1 gap-2.5 text-left">
               {squad.slice(0, 5).map((p) => (
-                <div key={p.uid} className={`rounded-xl border p-3 ${p.isMe ? "border-[#eab308]/50 bg-[#eab308]/10" : "border-white/10 bg-white/5"}`}>
+                <div key={p.uid} className={`rounded-xl border p-3 ${p.isMe ? "border-[#d9b653]/50 bg-[#d9b653]/10" : "border-[#f8f5ec]/10 bg-[#f8f5ec]/5"}`}>
                   <div className="flex items-center justify-between gap-2">
-                    <span className={`text-sm font-black ${p.isMe ? "text-[#eab308]" : "text-white"}`}>{p.name}</span>
+                    <span className={`text-sm font-black ${p.isMe ? "text-[#d9b653]" : "text-[#f8f5ec]"}`}>{p.name}</span>
                     {p.role && (
-                      <span className="text-[10px] font-bold uppercase rounded bg-[#eab308] text-black px-1.5 py-0.5">{p.role}</span>
+                      <span className="text-[10px] font-bold uppercase rounded bg-[#d9b653] text-[#16291f] px-1.5 py-0.5">{p.role}</span>
                     )}
                   </div>
-                  <div className="mt-1 text-[11px] text-white/70">
+                  <div className="mt-1 text-[11px] text-[#f8f5ec]/70">
                     {p.photos} photos · {p.checkoffs} stops checked off · {p.reviews} reviews
                   </div>
                 </div>
@@ -1738,8 +1820,8 @@ export default function TripWrappedStory({
 
   // Slide themes matching the active slide
   const slideThemes = useMemo(() => {
-    const introTheme = "from-[#050505] via-[#0b1712] to-[#000000]";
-    const finaleTheme = "from-[#04070a] via-[#091512] to-[#000000]";
+    const introTheme = "from-[#12291f] via-[#234a39] to-[#0b1711]";
+    const finaleTheme = "from-[#12291f] via-[#234a39] to-[#0b1711]";
     return [
       introTheme,
       ...selectedUniqueCards.map((c) => c.theme),
@@ -1867,7 +1949,7 @@ export default function TripWrappedStory({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col justify-between overflow-hidden bg-black select-none font-sans"
+      className="wp-wrapped fixed inset-0 z-50 flex flex-col justify-between overflow-hidden bg-[#0b1711] select-none"
       onMouseDown={() => setIsPaused(true)}
       onMouseUp={() => setIsPaused(false)}
       onTouchStart={() => setIsPaused(true)}
@@ -1890,18 +1972,28 @@ export default function TripWrappedStory({
             .wrapped-slide-transition {
               animation: wrappedSlideFadeIn 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards;
             }
+            /* Waypoint's type: Figtree for the words, Bricolage Grotesque for titles and big figures. */
+            .wp-wrapped { font-family: var(--font-body); }
+            .wp-wrapped h1, .wp-wrapped h2, .wp-wrapped h3, .wp-wrapped .wp-wrapped-display,
+            .wp-wrapped .text-4xl, .wp-wrapped .text-5xl, .wp-wrapped .text-6xl, .wp-wrapped .text-7xl,
+            .wp-wrapped .text-8xl, .wp-wrapped .text-9xl { font-family: var(--font-display); letter-spacing: -0.02em; }
+            @keyframes wpWrappedRoute { to { stroke-dashoffset: -11; } }
+            .wp-wrapped-route { animation: wpWrappedRoute 1.6s linear infinite; }
+            @media (prefers-reduced-motion: reduce) {
+              .wrapped-slide-transition, .wp-wrapped-route { animation: none; }
+            }
           `,
         }}
       />
 
       {/* Full screen background canvas */}
       <div
-        className={`relative flex h-full w-full flex-col justify-between overflow-hidden bg-gradient-to-b ${slideThemes[activeSlide] ?? slideThemes[0]} text-white transition-colors duration-700`}
+        className={`relative flex h-full w-full flex-col justify-between overflow-hidden bg-gradient-to-b ${slideThemes[activeSlide] ?? slideThemes[0]} text-[#f8f5ec] transition-colors duration-700`}
       >
-        {/* Kinetic ambient glow spots */}
-        <div className="pointer-events-none absolute -top-40 -left-40 h-[480px] w-[480px] rounded-full bg-white/10 blur-3xl animate-pulse" />
-        <div className="pointer-events-none absolute -bottom-40 -right-40 h-[480px] w-[480px] rounded-full bg-white/10 blur-3xl animate-pulse [animation-delay:1000ms]" />
-        <div className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 h-[640px] w-[640px] rounded-full bg-emerald-500/5 blur-3xl" />
+        {/* A map's contour lines, and warm light: the sun up one corner, terracotta low in the other */}
+        <ContourTexture />
+        <div className="pointer-events-none absolute -top-48 -right-40 h-[520px] w-[520px] rounded-full bg-[#e8c76a]/[0.13] blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-48 -left-40 h-[520px] w-[520px] rounded-full bg-[#e07a4f]/[0.12] blur-3xl" />
 
         {/* Full screen website background collage on the finale slide */}
         {activeSlide >= totalSlides - 1 && backgroundPhotoUrls.length > 0 && (
@@ -1922,7 +2014,7 @@ export default function TripWrappedStory({
               }`}
             >
               {backgroundPhotoUrls.map((url, idx) => (
-                <div key={idx} className="relative h-full w-full min-h-[60px] overflow-hidden rounded-lg bg-white/5">
+                <div key={idx} className="relative h-full w-full min-h-[60px] overflow-hidden rounded-lg bg-[#f8f5ec]/5">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={url}
@@ -1933,7 +2025,7 @@ export default function TripWrappedStory({
               ))}
             </div>
             {/* Dark gradient overlay over full screen background photos for contrast */}
-            <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-black/75 to-black/90 backdrop-blur-[2px]" />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#0b1711]/60 via-[#0b1711]/75 to-[#0b1711]/90 backdrop-blur-[2px]" />
           </div>
         )}
 
@@ -1944,14 +2036,14 @@ export default function TripWrappedStory({
             {Array.from({ length: totalSlides }).map((_, idx) => (
               <div
                 key={idx}
-                className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/20 backdrop-blur-xs cursor-pointer hover:bg-white/30 transition-colors"
+                className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#f8f5ec]/20 backdrop-blur-xs cursor-pointer hover:bg-[#f8f5ec]/30 transition-colors"
                 onClick={(e) => {
                   e.stopPropagation();
                   goToSlide(idx);
                 }}
               >
                 <div
-                  className="h-full bg-white transition-all duration-75"
+                  className="h-full bg-[#e8c76a] transition-all duration-75"
                   style={{
                     width:
                       idx < activeSlide
@@ -1966,13 +2058,14 @@ export default function TripWrappedStory({
           </div>
 
           {/* Subheader: Trip branding & player controls */}
-          <div className="flex items-center justify-between text-xs text-white/70">
+          <div className="flex items-center justify-between text-xs text-[#f8f5ec]/70">
             <div className="flex items-center gap-2">
-              <span className="font-black tracking-widest uppercase text-emerald-400">
-                Waypoint Wrapped
+              <RouteMotif className="h-3.5 text-[#e8c76a]" />
+              <span className="wp-wrapped-display text-sm font-bold tracking-tight text-[#f8f5ec]">
+                Waypoint <span className="text-[#e8c76a]">Wrapped</span>
               </span>
               <span>•</span>
-              <span className="truncate max-w-[200px] sm:max-w-md text-white/90 font-semibold">
+              <span className="truncate max-w-[200px] sm:max-w-md text-[#f8f5ec]/90 font-semibold">
                 {trip.name}
               </span>
             </div>
@@ -1984,7 +2077,7 @@ export default function TripWrappedStory({
                   e.stopPropagation();
                   setIsPaused((p) => !p);
                 }}
-                className="rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/25 transition-colors"
+                className="rounded-full bg-[#f8f5ec]/15 px-2.5 py-1 text-[11px] font-bold text-[#f8f5ec] hover:bg-[#f8f5ec]/25 transition-colors"
                 title={isPaused ? "Play" : "Pause"}
               >
                 {isPaused ? "▶ Resume" : "⏸ Pause"}
@@ -1997,7 +2090,7 @@ export default function TripWrappedStory({
                   if (onClose) onClose();
                   else router.push(`/trip-album?id=${encodeURIComponent(trip.id)}`);
                 }}
-                className="flex h-7 w-7 items-center justify-center rounded-full bg-white/15 text-white/90 hover:bg-white/30 transition-colors font-bold text-xs"
+                className="flex h-7 w-7 items-center justify-center rounded-full bg-[#f8f5ec]/15 text-[#f8f5ec]/90 hover:bg-[#f8f5ec]/30 transition-colors font-bold text-xs"
                 aria-label="Close"
               >
                 ✕
@@ -2030,37 +2123,65 @@ export default function TripWrappedStory({
             key={activeSlide}
             className="wrapped-slide-transition my-auto w-full max-w-xl sm:max-w-2xl lg:max-w-3xl flex flex-col items-center text-center"
           >
-            {/* SLIDE 0: INTRO COVER / SOUNDTRACK VIBE */}
+            {/* SLIDE 0: THE COVER, a boarding pass for the trip */}
             {activeSlide === 0 && (
               <div className="flex flex-col items-center text-center w-full">
-                <div className="mb-4 inline-flex items-center gap-2 rounded-full bg-[#1ed760] text-black px-4 py-1.5 text-xs font-black tracking-wider uppercase shadow-[3px_3px_0px_rgba(0,0,0,0.85)] transform -rotate-1">
-                  <SoundwaveEqualizer className="h-3.5 text-black" />
+                <WrappedSticker color="bg-[#e8c76a]" rotate="-rotate-2" className="mb-6">
                   <span>Your Year in Journeys</span>
-                </div>
+                </WrappedSticker>
 
-                <h1 className="text-5xl sm:text-7xl lg:text-8xl font-black tracking-tight leading-none text-white drop-shadow-lg">
+                <h1 className="text-5xl sm:text-7xl lg:text-8xl font-bold tracking-tight leading-[0.95] text-[#f8f5ec]">
                   {trip.name}
                 </h1>
-
                 {trip.destinationSummary && (
-                  <p className="mt-4 text-xl sm:text-3xl font-black text-[#ffe869] tracking-tight">
-                    {trip.destinationSummary}
-                  </p>
+                  <p className="mt-4 text-lg sm:text-2xl font-semibold text-[#e8c76a]">{trip.destinationSummary}</p>
                 )}
 
-                <div className="mt-8 flex flex-wrap justify-center gap-2.5">
-                  <WrappedSticker color="bg-[#ffe869]" rotate="-rotate-1">
-                    🗓️ {trip.startDate} – {trip.endDate}
-                  </WrappedSticker>
-                  <WrappedSticker color="bg-[#00f0ff]" rotate="rotate-2">
-                    {trip.tripType === "road_trip" ? "🏎️ Epic Road Trip" : "✈️ Destination Voyage"}
-                  </WrappedSticker>
-                  <WrappedSticker color="bg-[#ff007f]" rotate="-rotate-2">
-                    ⏳ {daysCount} Days
-                  </WrappedSticker>
+                {/* The pass: paper, ink, a perforated tear-off */}
+                <div className="relative mt-9 w-full max-w-lg overflow-hidden rounded-2xl bg-[#f3eedf] text-left text-[#16291f] shadow-[0_24px_60px_rgba(6,16,11,0.55)]">
+                  <div className="flex items-center justify-between bg-[#234a39] px-5 py-2.5 text-[#f8f5ec]">
+                    <span className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.2em]">
+                      <RouteMotif className="h-3 text-[#e8c76a]" /> Boarding pass
+                    </span>
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#f8f5ec]/70">
+                      {trip.tripType === "road_trip" ? "Road trip" : "Destination"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-3 px-5 pt-4 pb-5">
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#55645a]">Departed</div>
+                      <div className="wp-wrapped-display text-2xl font-bold">{passDate(trip.startDate)}</div>
+                    </div>
+                    <div className="pb-1.5 text-[#b95a2b]">
+                      <RouteMotif className="h-4" />
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#55645a]">Returned</div>
+                      <div className="wp-wrapped-display text-2xl font-bold">{passDate(trip.endDate)}</div>
+                    </div>
+                  </div>
+                  {/* the perforation: notches each side and a dashed line between */}
+                  <div className="relative mx-5 border-t-2 border-dashed border-[#cdc9b3]" aria-hidden="true">
+                    <span className="absolute -left-8 -top-3 h-6 w-6 rounded-full bg-[#12291f]" />
+                    <span className="absolute -right-8 -top-3 h-6 w-6 rounded-full bg-[#12291f]" />
+                  </div>
+                  <div className="grid grid-cols-3 gap-3 px-5 py-4">
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#55645a]">Length</div>
+                      <div className="wp-wrapped-display text-lg font-bold">{daysCount} Days</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#55645a]">Stops</div>
+                      <div className="wp-wrapped-display text-lg font-bold">{totalStops}</div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#55645a]">Memories</div>
+                      <div className="wp-wrapped-display text-lg font-bold">{photos.length} photos</div>
+                    </div>
+                  </div>
                 </div>
 
-                <div className="mt-14 inline-flex items-center gap-2 text-sm font-black text-white/70 uppercase tracking-widest animate-pulse">
+                <div className="mt-12 inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-[#f8f5ec]/70 uppercase tracking-[0.2em] animate-pulse">
                   <span>Tap anywhere or press Space to unwrap</span>
                   <span>→</span>
                 </div>
@@ -2075,32 +2196,38 @@ export default function TripWrappedStory({
             {/* FINAL SLIDE: THE SHARABLE FINALE POSTER */}
             {activeSlide >= totalSlides - 1 && (
               <div className="w-full flex flex-col items-center justify-center text-center">
-                <div className="relative w-full rounded-3xl border-2 border-[#1ed760]/60 bg-black/80 p-5 sm:p-7 backdrop-blur-2xl shadow-[0_0_50px_rgba(30,215,96,0.25)] overflow-hidden">
+                <div className="relative w-full rounded-3xl border border-[#f8f5ec]/25 bg-[#12291f]/90 p-5 sm:p-7 backdrop-blur-2xl shadow-[0_30px_80px_rgba(6,16,11,0.6)] overflow-hidden">
+                  {/* A postcard's edge: a dashed border inside, and a stamp in the corner */}
+                  <span className="pointer-events-none absolute inset-2 rounded-[1.25rem] border border-dashed border-[#f8f5ec]/[0.18]" aria-hidden="true" />
+                  <div className="pointer-events-none absolute right-5 top-14 hidden sm:flex h-20 w-16 rotate-6 flex-col items-center justify-center gap-1 rounded-sm border-2 border-dashed border-[#e8c76a]/60 bg-[#e8c76a]/10 text-[#e8c76a]" aria-hidden="true">
+                    <RouteMotif className="h-4" />
+                    <span className="text-[9px] font-bold uppercase tracking-[0.2em]">Waypoint</span>
+                  </div>
                   {/* FOREGROUND POSTER CONTENT */}
                   <div className="relative z-10 flex flex-col w-full">
                     {/* Top Branding Strip */}
-                    <div className="flex items-center justify-between border-b border-white/15 pb-3">
+                    <div className="flex items-center justify-between border-b border-[#f8f5ec]/15 pb-3">
                       <div className="flex items-center gap-2">
-                        <SoundwaveEqualizer className="h-3.5 text-[#1ed760]" />
-                        <span className="text-[11px] sm:text-xs font-black tracking-widest uppercase text-[#1ed760]">
+                        <RouteMotif className="h-3.5 text-[#a9c98f]" />
+                        <span className="text-[11px] sm:text-xs font-black tracking-widest uppercase text-[#a9c98f]">
                           Waypoint • Official Wrapped Card
                         </span>
                       </div>
-                      <span className="rounded-full bg-[#1ed760] text-black px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider">
+                      <span className="rounded-full border border-[#e8c76a]/60 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.16em] text-[#e8c76a]">
                         Verified Recap
                       </span>
                     </div>
 
-                    <h2 className="mt-4 text-3xl sm:text-5xl font-black text-white tracking-tight leading-tight">
+                    <h2 className="mt-4 text-3xl sm:text-5xl font-black text-[#f8f5ec] tracking-tight leading-tight">
                       {trip.name || "Your Journey"}
                     </h2>
                     {typeof trip.destinationSummary === "string" && trip.destinationSummary && (
-                      <p className="mt-1 text-sm sm:text-base font-bold text-[#ffe869]">{trip.destinationSummary}</p>
+                      <p className="mt-1 text-sm sm:text-base font-bold text-[#e8c76a]">{trip.destinationSummary}</p>
                     )}
 
                     {/* Persona Pill */}
                     <div className="mt-4 flex justify-center">
-                      <WrappedSticker color="bg-[#ff007f]" rotate="-rotate-1">
+                      <WrappedSticker color="bg-[#e07a4f]" rotate="-rotate-1">
                         <span>{travelerPersona?.emoji ?? "🧭"}</span>
                         <span>{travelerPersona?.title ?? "The Soulful Explorer"}</span>
                       </WrappedSticker>
@@ -2108,39 +2235,39 @@ export default function TripWrappedStory({
 
                     {/* Key Stat Badges Grid */}
                     <div className={`mt-5 grid grid-cols-2 ${distanceKm != null || flown ? "sm:grid-cols-4" : "sm:grid-cols-3"} gap-2.5 text-left`}>
-                      <div className="rounded-xl bg-white/5 p-3 border border-white/10 shadow-[3px_3px_0px_rgba(0,0,0,0.8)]">
-                        <div className="text-[10px] uppercase font-black tracking-wider text-white/50">
+                      <div className="rounded-xl bg-[#f8f5ec]/5 p-3 border border-[#f8f5ec]/10 shadow-[0_10px_30px_rgba(6,16,11,0.45)]">
+                        <div className="text-[10px] uppercase font-black tracking-wider text-[#f8f5ec]/50">
                           Duration
                         </div>
-                        <div className="text-xl sm:text-2xl font-black text-[#1ed760]">
+                        <div className="text-xl sm:text-2xl font-black text-[#a9c98f]">
                           {daysCount || 1} Days
                         </div>
-                        <div className="text-[10px] text-[#1ed760]/90 font-bold">
+                        <div className="text-[10px] text-[#a9c98f]/90 font-bold">
                           {formatBenchmarkBadge("length", lengthBench?.percentile)}
                         </div>
                       </div>
 
-                      <div className="rounded-xl bg-white/5 p-3 border border-white/10 shadow-[3px_3px_0px_rgba(0,0,0,0.8)]">
-                        <div className="text-[10px] uppercase font-black tracking-wider text-white/50">
+                      <div className="rounded-xl bg-[#f8f5ec]/5 p-3 border border-[#f8f5ec]/10 shadow-[0_10px_30px_rgba(6,16,11,0.45)]">
+                        <div className="text-[10px] uppercase font-black tracking-wider text-[#f8f5ec]/50">
                           Stops
                         </div>
-                        <div className="text-xl sm:text-2xl font-black text-[#00f0ff]">
+                        <div className="text-xl sm:text-2xl font-black text-[#8ec5bd]">
                           {completedCount > 0 ? `${completedCount} Done` : `${totalStops} Planned`}
                         </div>
-                        <div className="text-[10px] text-[#00f0ff]/90 font-bold">
+                        <div className="text-[10px] text-[#8ec5bd]/90 font-bold">
                           {formatBenchmarkBadge("activities", activityBench?.percentile)}
                         </div>
                       </div>
 
                       {(distanceKm != null || flown) && (
-                        <div className="rounded-xl bg-white/5 p-3 border border-white/10 shadow-[3px_3px_0px_rgba(0,0,0,0.8)]">
-                          <div className="text-[10px] uppercase font-black tracking-wider text-white/50">
+                        <div className="rounded-xl bg-[#f8f5ec]/5 p-3 border border-[#f8f5ec]/10 shadow-[0_10px_30px_rgba(6,16,11,0.45)]">
+                          <div className="text-[10px] uppercase font-black tracking-wider text-[#f8f5ec]/50">
                             Distance
                           </div>
-                          <div className="text-xl sm:text-2xl font-black text-[#ffe869]">
+                          <div className="text-xl sm:text-2xl font-black text-[#e8c76a]">
                             {`${(distanceKm ?? flown?.km ?? 0).toLocaleString()} km`}
                           </div>
-                          <div className="text-[10px] text-[#ffe869]/90 font-bold">
+                          <div className="text-[10px] text-[#e8c76a]/90 font-bold">
                             {distanceKm != null
                               ? formatBenchmarkBadge("distance", distanceBench?.percentile) || "Driven"
                               : flown?.roundTrip ? "Flown, there and back" : "Flown"}
@@ -2148,43 +2275,43 @@ export default function TripWrappedStory({
                         </div>
                       )}
 
-                      <div className="rounded-xl bg-white/5 p-3 border border-white/10 shadow-[3px_3px_0px_rgba(0,0,0,0.8)]">
-                        <div className="text-[10px] uppercase font-black tracking-wider text-white/50">
+                      <div className="rounded-xl bg-[#f8f5ec]/5 p-3 border border-[#f8f5ec]/10 shadow-[0_10px_30px_rgba(6,16,11,0.45)]">
+                        <div className="text-[10px] uppercase font-black tracking-wider text-[#f8f5ec]/50">
                           Memories
                         </div>
-                        <div className="text-xl sm:text-2xl font-black text-[#ff007f]">
+                        <div className="text-xl sm:text-2xl font-black text-[#e07a4f]">
                           {photos?.length || 0} Photos
                         </div>
-                        <div className="text-[10px] text-[#ff007f]/90 font-bold">Shared Album</div>
+                        <div className="text-[10px] text-[#e07a4f]/90 font-bold">Shared Album</div>
                       </div>
                     </div>
 
                     {/* What was spent, when the group logged its costs (on the share image too) */}
                     {posterSpending && (
-                      <div className="mt-3 rounded-xl bg-[#ffe869]/10 p-3 border border-[#ffe869]/40 text-left shadow-[3px_3px_0px_rgba(0,0,0,0.8)]">
+                      <div className="mt-3 rounded-xl bg-[#e8c76a]/10 p-3 border border-[#e8c76a]/40 text-left shadow-[0_10px_30px_rgba(6,16,11,0.45)]">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-[10px] uppercase font-black tracking-wider text-[#ffe869]">💸 What the trip cost</span>
+                          <span className="text-[10px] uppercase font-black tracking-wider text-[#e8c76a]">💸 What the trip cost</span>
                           {estimateVerdict(posterSpending.spentUsd, posterSpending.estimatedUsd) && (
-                            <span className="text-[10px] font-black text-white/80">
+                            <span className="text-[10px] font-black text-[#f8f5ec]/80">
                               {estimateVerdict(posterSpending.spentUsd, posterSpending.estimatedUsd)}
                             </span>
                           )}
                         </div>
                         <div className="mt-1.5 flex flex-wrap gap-x-6 gap-y-1">
                           <div>
-                            <div className="text-[10px] uppercase font-black tracking-wider text-white/50">You spent</div>
-                            <div className="text-xl font-black text-[#ffe869]">${Math.round(posterSpending.spentUsd).toLocaleString()}</div>
+                            <div className="text-[10px] uppercase font-black tracking-wider text-[#f8f5ec]/50">You spent</div>
+                            <div className="text-xl font-black text-[#e8c76a]">${Math.round(posterSpending.spentUsd).toLocaleString()}</div>
                           </div>
                           {posterSpending.estimatedUsd != null && (
                             <div>
-                              <div className="text-[10px] uppercase font-black tracking-wider text-white/50">Estimated</div>
-                              <div className="text-xl font-black text-white">${Math.round(posterSpending.estimatedUsd).toLocaleString()}</div>
+                              <div className="text-[10px] uppercase font-black tracking-wider text-[#f8f5ec]/50">Estimated</div>
+                              <div className="text-xl font-black text-[#f8f5ec]">${Math.round(posterSpending.estimatedUsd).toLocaleString()}</div>
                             </div>
                           )}
                           {posterSpending.travelers > 1 && (
                             <div>
-                              <div className="text-[10px] uppercase font-black tracking-wider text-white/50">Group total</div>
-                              <div className="text-xl font-black text-white">${Math.round(posterSpending.groupUsd).toLocaleString()}</div>
+                              <div className="text-[10px] uppercase font-black tracking-wider text-[#f8f5ec]/50">Group total</div>
+                              <div className="text-xl font-black text-[#f8f5ec]">${Math.round(posterSpending.groupUsd).toLocaleString()}</div>
                             </div>
                           )}
                         </div>
@@ -2194,30 +2321,30 @@ export default function TripWrappedStory({
                     {/* TOP RATED LOCATIONS: only places the trip's members reviewed */}
                     {topRatedLocations.length > 0 && (
                       <div className="mt-5 text-left">
-                        <div className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-[#1ed760] mb-2.5 flex items-center justify-between">
+                        <div className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-[#a9c98f] mb-2.5 flex items-center justify-between">
                           <div className="flex items-center gap-1.5">
-                            <SoundwaveEqualizer className="h-2.5 text-[#1ed760]" />
+                            <RouteMotif className="h-2.5 text-[#a9c98f]" />
                             <span>Top Rated Locations</span>
                           </div>
-                          <span className="text-white/50 text-[10px] font-bold">As you reviewed them</span>
+                          <span className="text-[#f8f5ec]/50 text-[10px] font-bold">As you reviewed them</span>
                         </div>
 
                         <div className="flex flex-col gap-1.5">
                           {topRatedLocations.map((loc, idx) => (
                             <div
                               key={loc.name}
-                              className="flex items-center justify-between rounded-xl bg-white/5 border border-white/10 px-3.5 py-2 transition-all hover:bg-white/10 hover:border-[#1ed760]/40"
+                              className="flex items-center justify-between rounded-xl bg-[#f8f5ec]/5 border border-[#f8f5ec]/10 px-3.5 py-2 transition-all hover:bg-[#f8f5ec]/10 hover:border-[#a9c98f]/40"
                             >
                               <div className="flex items-center gap-3 min-w-0">
-                                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#1ed760] text-black font-black text-[11px]">
+                                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#a9c98f] text-[#16291f] font-black text-[11px]">
                                   {idx + 1}
                                 </span>
-                                <span className="truncate text-xs sm:text-sm font-bold text-white">{loc.name}</span>
+                                <span className="truncate text-xs sm:text-sm font-bold text-[#f8f5ec]">{loc.name}</span>
                               </div>
                               <div className="flex items-center gap-1 shrink-0 ml-2">
-                                <span className="text-xs font-black text-[#ffe869]">{loc.stars.toFixed(1)}</span>
-                                <span className="text-xs text-[#ffe869]">★</span>
-                                <span className="hidden sm:inline text-[9px] uppercase font-bold text-white/40 ml-1">
+                                <span className="text-xs font-black text-[#e8c76a]">{loc.stars.toFixed(1)}</span>
+                                <span className="text-xs text-[#e8c76a]">★</span>
+                                <span className="hidden sm:inline text-[9px] uppercase font-bold text-[#f8f5ec]/40 ml-1">
                                   {loc.count} {loc.count === 1 ? "review" : "reviews"}
                                 </span>
                               </div>
@@ -2230,15 +2357,15 @@ export default function TripWrappedStory({
                     {/* Superlative titles the trip earned (none: no section) */}
                     {superlatives.length > 0 && (
                       <div className="mt-4 text-left">
-                        <div className="text-[10px] font-black uppercase tracking-wider text-[#ffe869] mb-2 flex items-center gap-1.5">
-                          <SoundwaveEqualizer className="h-2.5 text-[#ffe869]" />
+                        <div className="text-[10px] font-black uppercase tracking-wider text-[#e8c76a] mb-2 flex items-center gap-1.5">
+                          <RouteMotif className="h-2.5 text-[#e8c76a]" />
                           Badges & Superlatives Earned:
                         </div>
                         <div className="flex flex-wrap gap-2">
                           {superlatives.map((sup) => (
                             <span
                               key={sup}
-                              className="inline-flex items-center gap-1 rounded-sm bg-[#ffe869] text-black px-2.5 py-1 text-xs font-black uppercase tracking-wider shadow-[2px_2px_0px_rgba(0,0,0,0.9)]"
+                              className="inline-flex items-center gap-1 rounded-sm bg-[#e8c76a] text-[#16291f] px-2.5 py-1 text-xs font-black uppercase tracking-wider shadow-[0_10px_30px_rgba(6,16,11,0.45)]"
                             >
                               🏅 {sup}
                             </span>
@@ -2256,11 +2383,11 @@ export default function TripWrappedStory({
                       type="button"
                       onClick={handleSharePhoto}
                       disabled={isGeneratingPhoto}
-                      className="flex-1 rounded-full bg-[#1ed760] py-4 text-sm font-black text-black uppercase tracking-wider shadow-[0_0_30px_rgba(30,215,96,0.35)] hover:bg-[#1fdf64] hover:scale-[1.01] active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-70"
+                      className="flex-1 rounded-full bg-[#a9c98f] py-4 text-sm font-black text-[#16291f] uppercase tracking-wider shadow-[0_0_30px_rgba(169,201,143,0.35)] hover:bg-[#bcd8a4] hover:scale-[1.01] active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-70"
                     >
                       {isGeneratingPhoto ? (
                         <>
-                          <span className="h-4 w-4 animate-spin rounded-full border-2 border-black border-t-transparent" />
+                          <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#16291f] border-t-transparent" />
                           <span>Generating Photo...</span>
                         </>
                       ) : photoSharedMessage ? (
@@ -2280,7 +2407,7 @@ export default function TripWrappedStory({
                         if (onClose) onClose();
                         else router.push(`/trip-album?id=${encodeURIComponent(trip.id)}`);
                       }}
-                      className="rounded-full bg-white/10 hover:bg-white/20 py-4 px-6 text-xs sm:text-sm font-black text-white uppercase tracking-wider border border-white/15 transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                      className="rounded-full bg-[#f8f5ec]/10 hover:bg-[#f8f5ec]/20 py-4 px-6 text-xs sm:text-sm font-black text-[#f8f5ec] uppercase tracking-wider border border-[#f8f5ec]/15 transition-all cursor-pointer flex items-center justify-center gap-1.5"
                       title="Leave Wrapped and return to the trip"
                     >
                       <span aria-hidden="true">←</span>
@@ -2294,7 +2421,7 @@ export default function TripWrappedStory({
         </div>
 
         {/* BOTTOM CONTROLS & SLIDE DOTS */}
-        <div className="relative z-20 flex items-center justify-between p-4 sm:p-6 w-full max-w-4xl mx-auto text-xs text-white/60">
+        <div className="relative z-20 flex items-center justify-between p-4 sm:p-6 w-full max-w-4xl mx-auto text-xs text-[#f8f5ec]/60">
           <button
             type="button"
             onClick={(e) => {
@@ -2309,8 +2436,8 @@ export default function TripWrappedStory({
             disabled={activeSlide === 0}
             className={`flex items-center gap-1 rounded-lg px-2.5 py-1 transition-colors ${
               activeSlide === finaleSlideIndex
-                ? "font-bold text-emerald-400 hover:bg-emerald-500/10"
-                : "hover:bg-white/10 disabled:opacity-30 disabled:pointer-events-none"
+                ? "font-bold text-[#a9c98f] hover:bg-[#7fae7b]/10"
+                : "hover:bg-[#f8f5ec]/10 disabled:opacity-30 disabled:pointer-events-none"
             }`}
           >
             {activeSlide === finaleSlideIndex ? "← Back to Trip Hub" : "← Back"}
@@ -2321,7 +2448,7 @@ export default function TripWrappedStory({
               <div
                 key={idx}
                 className={`h-1.5 rounded-full transition-all duration-300 ${
-                  idx === activeSlide ? "w-6 bg-white" : "w-1.5 bg-white/30"
+                  idx === activeSlide ? "w-6 bg-[#f8f5ec]" : "w-1.5 bg-[#f8f5ec]/30"
                 }`}
               />
             ))}
@@ -2334,7 +2461,7 @@ export default function TripWrappedStory({
               if (activeSlide < totalSlides - 1) nextSlide();
               else goToSlide(0);
             }}
-            className="flex items-center gap-1 rounded-lg px-2.5 py-1 hover:bg-white/10 transition-colors font-bold text-white/90"
+            className="flex items-center gap-1 rounded-lg px-2.5 py-1 hover:bg-[#f8f5ec]/10 transition-colors font-bold text-[#f8f5ec]/90"
           >
             {activeSlide < totalSlides - 1 ? "Next →" : "Replay ↻"}
           </button>
@@ -2379,18 +2506,18 @@ function WrappedPhotoPreview({ tripId, photo }: { tripId: string; photo: AlbumPh
 
   if (!src) {
     return (
-      <div className="mt-4 rounded-xl bg-white/5 border border-white/10 p-8 text-center text-sm font-bold text-white/80 shadow-[4px_4px_0px_rgba(0,0,0,0.85)]">
+      <div className="mt-4 rounded-xl bg-[#f8f5ec]/5 border border-[#f8f5ec]/10 p-8 text-center text-sm font-bold text-[#f8f5ec]/80 shadow-[0_10px_30px_rgba(6,16,11,0.45)]">
         📷 Shared group photos preserved forever in your album
       </div>
     );
   }
 
   return (
-    <div className="mt-4 overflow-hidden rounded-xl border-2 border-white/20 shadow-[6px_6px_0px_rgba(0,0,0,0.9)] aspect-video relative transform hover:scale-[1.01] transition-transform">
+    <div className="mt-4 overflow-hidden rounded-xl border-2 border-[#f8f5ec]/20 shadow-[0_10px_30px_rgba(6,16,11,0.45)] aspect-video relative transform hover:scale-[1.01] transition-transform">
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={src} alt={photo.caption || "Trip moment"} className="h-full w-full object-cover" />
       {photo.caption && (
-        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent p-3 text-xs text-white truncate font-bold">
+        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0b1711]/90 via-[#0b1711]/60 to-transparent p-3 text-xs text-[#f8f5ec] truncate font-bold">
           &ldquo;{photo.caption}&rdquo;
         </div>
       )}
@@ -2414,14 +2541,14 @@ function WrappedGalleryItem({ tripId, photo }: { tripId: string; photo: AlbumPho
 
   if (!src) {
     return (
-      <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-white/5 border border-white/10 flex items-center justify-center text-xs text-white/50 animate-pulse">
+      <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-[#f8f5ec]/5 border border-[#f8f5ec]/10 flex items-center justify-center text-xs text-[#f8f5ec]/50 animate-pulse">
         📷
       </div>
     );
   }
 
   return (
-    <div className="group relative aspect-square w-full overflow-hidden rounded-xl border border-white/20 bg-black/40 shadow-[4px_4px_0px_rgba(0,0,0,0.8)] transition-transform hover:scale-[1.03]">
+    <div className="group relative aspect-square w-full overflow-hidden rounded-xl border border-[#f8f5ec]/20 bg-[#0b1711]/40 shadow-[0_10px_30px_rgba(6,16,11,0.45)] transition-transform hover:scale-[1.03]">
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
         src={src}
@@ -2430,7 +2557,7 @@ function WrappedGalleryItem({ tripId, photo }: { tripId: string; photo: AlbumPho
         loading="lazy"
       />
       {photo.caption && (
-        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent p-1.5 text-[10px] text-white truncate font-bold opacity-0 group-hover:opacity-100 transition-opacity">
+        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0b1711]/90 via-[#0b1711]/50 to-transparent p-1.5 text-[10px] text-[#f8f5ec] truncate font-bold opacity-0 group-hover:opacity-100 transition-opacity">
           &ldquo;{photo.caption}&rdquo;
         </div>
       )}
@@ -2441,7 +2568,7 @@ function WrappedGalleryItem({ tripId, photo }: { tripId: string; photo: AlbumPho
 function WrappedGalleryGrid({ tripId, photos }: { tripId: string; photos: AlbumPhoto[] }) {
   if (photos.length === 0) {
     return (
-      <div className="mt-4 rounded-xl bg-white/5 border border-white/10 p-8 text-center text-sm font-bold text-white/80 shadow-[4px_4px_0px_rgba(0,0,0,0.85)]">
+      <div className="mt-4 rounded-xl bg-[#f8f5ec]/5 border border-[#f8f5ec]/10 p-8 text-center text-sm font-bold text-[#f8f5ec]/80 shadow-[0_10px_30px_rgba(6,16,11,0.45)]">
         📷 Shared group photos preserved forever in your album
       </div>
     );
@@ -2461,13 +2588,13 @@ function WrappedGalleryGrid({ tripId, photos }: { tripId: string; photos: AlbumP
   return (
     <div className="mt-4 w-full flex flex-col items-center">
       <div
-        className={`grid ${gridColsClass} gap-2.5 w-full max-h-[380px] overflow-y-auto p-1.5 rounded-2xl border border-white/10 bg-black/40 backdrop-blur-sm shadow-[6px_6px_0px_rgba(0,0,0,0.9)]`}
+        className={`grid ${gridColsClass} gap-2.5 w-full max-h-[380px] overflow-y-auto p-1.5 rounded-2xl border border-[#f8f5ec]/10 bg-[#0b1711]/40 backdrop-blur-sm shadow-[0_10px_30px_rgba(6,16,11,0.45)]`}
       >
         {photos.map((photo) => (
           <WrappedGalleryItem key={photo.id} tripId={tripId} photo={photo} />
         ))}
       </div>
-      <div className="mt-2 text-[10px] font-bold text-white/50 uppercase tracking-wider">
+      <div className="mt-2 text-[10px] font-bold text-[#f8f5ec]/50 uppercase tracking-wider">
         Showing all {photos.length} captured memories
       </div>
     </div>
@@ -2592,23 +2719,23 @@ function WrappedShareModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-fadeIn"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0b1711]/85 backdrop-blur-md animate-fadeIn"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="relative w-full max-w-lg rounded-3xl border-2 border-[#1ed760]/60 bg-[#0a0f0d] p-5 sm:p-7 shadow-[0_0_50px_rgba(30,215,96,0.3)] text-white">
+      <div className="relative w-full max-w-lg rounded-3xl border-2 border-[#a9c98f]/60 bg-[#12291f] p-5 sm:p-7 shadow-[0_0_50px_rgba(169,201,143,0.3)] text-[#f8f5ec]">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/10 pb-3">
+        <div className="flex items-center justify-between border-b border-[#f8f5ec]/10 pb-3">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#1ed760] text-black font-black text-sm">
+            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#a9c98f] text-[#16291f] font-black text-sm">
               📤
             </span>
             <div>
-              <h3 className="text-base sm:text-lg font-black tracking-tight text-white leading-tight">
+              <h3 className="text-base sm:text-lg font-black tracking-tight text-[#f8f5ec] leading-tight">
                 Share Trip Wrapped
               </h3>
-              <p className="text-[11px] font-bold text-[#1ed760] uppercase tracking-wider">
+              <p className="text-[11px] font-bold text-[#a9c98f] uppercase tracking-wider">
                 Post to Instagram, Stories & Chats
               </p>
             </div>
@@ -2616,7 +2743,7 @@ function WrappedShareModal({
           <button
             type="button"
             onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white/80 hover:bg-white/20 hover:text-white transition-colors font-bold text-sm cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#f8f5ec]/10 text-[#f8f5ec]/80 hover:bg-[#f8f5ec]/20 hover:text-[#f8f5ec] transition-colors font-bold text-sm cursor-pointer"
             aria-label="Close"
           >
             ✕
@@ -2625,19 +2752,19 @@ function WrappedShareModal({
 
         {/* Thumbnail Preview Banner */}
         {previewUrl && (
-          <div className="mt-4 flex items-center gap-3.5 rounded-2xl bg-white/5 border border-white/10 p-3">
+          <div className="mt-4 flex items-center gap-3.5 rounded-2xl bg-[#f8f5ec]/5 border border-[#f8f5ec]/10 p-3">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={previewUrl}
               alt="Wrapped Preview"
-              className="h-20 w-12 object-cover rounded-lg border border-white/20 shadow-md shrink-0"
+              className="h-20 w-12 object-cover rounded-lg border border-[#f8f5ec]/20 shadow-md shrink-0"
             />
             <div className="min-w-0 flex-1 text-left">
-              <div className="text-sm font-black text-white truncate">{tripName}</div>
-              <div className="text-xs text-white/60 font-bold mt-0.5">
+              <div className="text-sm font-black text-[#f8f5ec] truncate">{tripName}</div>
+              <div className="text-xs text-[#f8f5ec]/60 font-bold mt-0.5">
                 {daysCount} Days • {totalStops} Stops
               </div>
-              <div className="text-[10px] text-[#1ed760] font-black uppercase tracking-wider mt-1">
+              <div className="text-[10px] text-[#a9c98f] font-black uppercase tracking-wider mt-1">
                 ✓ 1080 × 1920 HD Story Card Ready
               </div>
             </div>
@@ -2646,7 +2773,7 @@ function WrappedShareModal({
 
         {/* Status Toast */}
         {copyStatus && (
-          <div className="mt-3 rounded-xl bg-[#1ed760]/20 border border-[#1ed760] p-2.5 text-center text-xs font-black text-[#1ed760] animate-pulse">
+          <div className="mt-3 rounded-xl bg-[#a9c98f]/20 border border-[#a9c98f] p-2.5 text-center text-xs font-black text-[#a9c98f] animate-pulse">
             {copyStatus}
           </div>
         )}
@@ -2657,20 +2784,20 @@ function WrappedShareModal({
           <button
             type="button"
             onClick={handleInstagram}
-            className="sm:col-span-2 group flex items-center justify-between rounded-2xl bg-gradient-to-r from-[#833ab4] via-[#fd1d1d] to-[#fcb045] p-3.5 text-white font-black shadow-md hover:scale-[1.01] transition-transform cursor-pointer"
+            className="sm:col-span-2 group flex items-center justify-between rounded-2xl bg-gradient-to-r from-[#2b1810] via-[#5a2e17] to-[#170c07] p-3.5 text-[#f8f5ec] font-black shadow-md hover:scale-[1.01] transition-transform cursor-pointer"
           >
             <div className="flex items-center gap-3">
-              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/20 text-lg">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#f8f5ec]/20 text-lg">
                 📸
               </span>
               <div>
                 <div className="text-sm font-black flex items-center gap-1.5">
                   <span>Instagram Story & Feed</span>
-                  <span className="rounded-full bg-white/30 text-[9px] px-2 py-0.5 uppercase tracking-wider">
+                  <span className="rounded-full bg-[#f8f5ec]/30 text-[9px] px-2 py-0.5 uppercase tracking-wider">
                     Stories Ready
                   </span>
                 </div>
-                <div className="text-[10px] text-white/80 font-bold">
+                <div className="text-[10px] text-[#f8f5ec]/80 font-bold">
                   Copies photo & opens Instagram to post
                 </div>
               </div>
@@ -2682,12 +2809,12 @@ function WrappedShareModal({
           <button
             type="button"
             onClick={handleSystemShare}
-            className="flex items-center gap-2.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 p-3 transition-colors cursor-pointer"
+            className="flex items-center gap-2.5 rounded-2xl bg-[#f8f5ec]/10 hover:bg-[#f8f5ec]/15 border border-[#f8f5ec]/10 p-3 transition-colors cursor-pointer"
           >
             <span className="text-xl">📲</span>
             <div className="min-w-0">
-              <div className="text-xs font-black text-white">System Share</div>
-              <div className="text-[10px] text-white/60 font-bold truncate">AirDrop, Apps, Messages</div>
+              <div className="text-xs font-black text-[#f8f5ec]">System Share</div>
+              <div className="text-[10px] text-[#f8f5ec]/60 font-bold truncate">AirDrop, Apps, Messages</div>
             </div>
           </button>
 
@@ -2695,12 +2822,12 @@ function WrappedShareModal({
           <button
             type="button"
             onClick={handleCopy}
-            className="flex items-center gap-2.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 p-3 transition-colors cursor-pointer"
+            className="flex items-center gap-2.5 rounded-2xl bg-[#f8f5ec]/10 hover:bg-[#f8f5ec]/15 border border-[#f8f5ec]/10 p-3 transition-colors cursor-pointer"
           >
             <span className="text-xl">📋</span>
             <div className="min-w-0">
-              <div className="text-xs font-black text-white">Copy Photo</div>
-              <div className="text-[10px] text-white/60 font-bold truncate">Paste to DMs or chats</div>
+              <div className="text-xs font-black text-[#f8f5ec]">Copy Photo</div>
+              <div className="text-[10px] text-[#f8f5ec]/60 font-bold truncate">Paste to DMs or chats</div>
             </div>
           </button>
 
@@ -2708,12 +2835,12 @@ function WrappedShareModal({
           <button
             type="button"
             onClick={handleDownload}
-            className="flex items-center gap-2.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 p-3 transition-colors cursor-pointer"
+            className="flex items-center gap-2.5 rounded-2xl bg-[#f8f5ec]/10 hover:bg-[#f8f5ec]/15 border border-[#f8f5ec]/10 p-3 transition-colors cursor-pointer"
           >
             <span className="text-xl">💾</span>
             <div className="min-w-0">
-              <div className="text-xs font-black text-white">Save Image</div>
-              <div className="text-[10px] text-white/60 font-bold truncate">Download HD PNG file</div>
+              <div className="text-xs font-black text-[#f8f5ec]">Save Image</div>
+              <div className="text-[10px] text-[#f8f5ec]/60 font-bold truncate">Download HD PNG file</div>
             </div>
           </button>
 
@@ -2726,7 +2853,7 @@ function WrappedShareModal({
             <span className="text-xl">💬</span>
             <div className="min-w-0">
               <div className="text-xs font-black text-[#25D366]">WhatsApp</div>
-              <div className="text-[10px] text-white/60 font-bold truncate">Send recap to chat</div>
+              <div className="text-[10px] text-[#f8f5ec]/60 font-bold truncate">Send recap to chat</div>
             </div>
           </button>
 
@@ -2734,13 +2861,13 @@ function WrappedShareModal({
           <button
             type="button"
             onClick={handleTwitter}
-            className="sm:col-span-2 flex items-center justify-between rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 p-3 transition-colors cursor-pointer"
+            className="sm:col-span-2 flex items-center justify-between rounded-2xl bg-[#f8f5ec]/5 hover:bg-[#f8f5ec]/10 border border-[#f8f5ec]/10 p-3 transition-colors cursor-pointer"
           >
             <div className="flex items-center gap-2.5">
               <span className="text-base font-black">𝕏</span>
-              <div className="text-xs font-black text-white">Post on X (Twitter)</div>
+              <div className="text-xs font-black text-[#f8f5ec]">Post on X (Twitter)</div>
             </div>
-            <span className="text-xs font-bold text-white/40">Share highlights →</span>
+            <span className="text-xs font-bold text-[#f8f5ec]/40">Share highlights →</span>
           </button>
         </div>
       </div>

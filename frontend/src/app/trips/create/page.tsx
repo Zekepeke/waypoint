@@ -2393,15 +2393,24 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                   onChange={(e) => changeDates(e.target.value, returnDate)}
                   error={fieldErrors.departureDate}
                 />
-                <Input
-                  label={<>Return <span className="text-(color:--color-error)">*</span></>}
-                  type="date"
-                  min={departureDate || getTodayDateString()}
-                  value={returnDate}
-                  onChange={(e) => changeDates(departureDate, e.target.value)}
-                  error={fieldErrors.returnDate}
-                  hint={dayCount ? `${dayCount} ${dayCount === 1 ? "day" : "days"}` : undefined}
-                />
+                {/* The trip's length sits at the top right, on the Return label's line (road and destination trips alike) */}
+                <div className="relative">
+                  {dayCount ? (
+                    <span id="trip-day-count" aria-live="polite"
+                      className="pointer-events-none absolute right-0 top-0 text-xs font-semibold text-(color:--color-text-secondary)">
+                      {dayCount} {dayCount === 1 ? "day" : "days"}
+                    </span>
+                  ) : null}
+                  <Input
+                    label={<>Return <span className="text-(color:--color-error)">*</span></>}
+                    type="date"
+                    min={departureDate || getTodayDateString()}
+                    value={returnDate}
+                    onChange={(e) => changeDates(departureDate, e.target.value)}
+                    error={fieldErrors.returnDate}
+                    aria-describedby={dayCount ? "trip-day-count" : undefined}
+                  />
+                </div>
                 <div className="wp-field">
                   <label htmlFor="trip-budget" className="wp-label">
                     Budget per person <span className="text-(color:--color-error)">*</span>
@@ -2421,18 +2430,14 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
                       }}
                       placeholder="e.g. 4500"
                       aria-invalid={Boolean(fieldErrors.budget) || undefined}
-                      aria-describedby={fieldErrors.budget ? "trip-budget-helper" : "trip-budget-hint"}
+                      aria-describedby={fieldErrors.budget ? "trip-budget-helper" : undefined}
                       className="wp-control"
                       style={{ paddingLeft: "1.75rem" }}
                     />
                   </div>
-                  {fieldErrors.budget ? (
+                  {fieldErrors.budget && (
                     <p id="trip-budget-helper" className="wp-helper wp-helper--error" role="alert">
                       {fieldErrors.budget}
-                    </p>
-                  ) : (
-                    <p id="trip-budget-hint" className="wp-helper">
-                      What each traveler means to spend: getting there, their share of a room, food and activities.
                     </p>
                   )}
                 </div>

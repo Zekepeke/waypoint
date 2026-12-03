@@ -4271,43 +4271,43 @@ function TripPlanningContent({
                         {/* The day's details: its weather, events nearby and the night's hotel. Not sticky. */}
                         {!communityView && (
                           <div className="rounded-(--radius-md) border border-border bg-surface p-3 flex flex-col gap-2 min-w-0 overflow-hidden">
-                            {/* Events and Regenerate wrap onto their own line when the weather leaves no room, so the
-                                tile never covers them; on one day they sit above the full-width detailed tile. */}
-                            <div className="flex flex-wrap items-start justify-between gap-2 min-w-0">
-                              <div className={isFiltered ? "w-full min-w-0 overflow-hidden" : "flex items-center gap-2 flex-wrap min-w-0"}>
-                                <DayWeatherTile
-                                  weather={dayGroup.dayWeather}
-                                  variant={isFiltered ? "detailed" : "compact"}
-                                  unit={activeTempUnit}
-                                />
-                                {!isFiltered && dayGroup.dayWeather?.condition && (
-                                  <span className="text-xs text-muted font-medium capitalize hidden sm:inline">
-                                    {dayGroup.dayWeather.condition}
-                                  </span>
+                            {/* The day's weather on its own line, then its buttons side by side, each an equal share of
+                                the card's width. */}
+                            <div className={isFiltered ? "w-full min-w-0 overflow-hidden" : "flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0"}>
+                              <DayWeatherTile
+                                weather={dayGroup.dayWeather}
+                                variant={isFiltered ? "detailed" : "compact"}
+                                unit={activeTempUnit}
+                              />
+                              {!isFiltered && dayGroup.dayWeather?.condition && (
+                                <span className="text-xs text-muted font-medium capitalize hidden sm:inline">
+                                  {dayGroup.dayWeather.condition}
+                                </span>
+                              )}
+                            </div>
+                            {((canEditMustVisit && dayGroup.planDate) ||
+                              (canEditPlan && tripId && dayGroup.kind === "explore" && loadedTrip?.tripType !== "road_trip")) && (
+                              <div className="flex gap-2 min-w-0 [&>button]:flex-1 [&>button]:whitespace-nowrap">
+                                {canEditMustVisit && dayGroup.planDate && (
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    aria-label={`Events near ${dayGroup.dayTitle}`}
+                                    onClick={() =>
+                                      setEventsDay({
+                                        date: dayGroup.planDate!,
+                                        label: [dayGroup.dayTitle, dayGroup.dayDate].filter(Boolean).join(" · "),
+                                      })
+                                    }
+                                  >
+                                    Events
+                                  </Button>
+                                )}
+                                {canEditPlan && tripId && !communityView && dayGroup.kind === "explore" && loadedTrip?.tripType !== "road_trip" && (
+                                  <RegenerateDayControl tripId={tripId} day={dayGroup} onPreview={setRegen} />
                                 )}
                               </div>
-                              <div className={`flex items-center gap-2 ml-auto shrink-0 whitespace-nowrap empty:hidden ${isFiltered ? "order-first" : ""}`}>
-                              {canEditMustVisit && dayGroup.planDate && (
-                                <Button
-                                  size="sm"
-                                  variant="secondary"
-                                  className="shrink-0"
-                                  aria-label={`Events near ${dayGroup.dayTitle}`}
-                                  onClick={() =>
-                                    setEventsDay({
-                                      date: dayGroup.planDate!,
-                                      label: [dayGroup.dayTitle, dayGroup.dayDate].filter(Boolean).join(" · "),
-                                    })
-                                  }
-                                >
-                                  Events
-                                </Button>
-                              )}
-                              {canEditPlan && tripId && !communityView && dayGroup.kind === "explore" && loadedTrip?.tripType !== "road_trip" && (
-                                <RegenerateDayControl tripId={tripId} day={dayGroup} onPreview={setRegen} />
-                              )}
-                              </div>
-                            </div>
+                            )}
                             <DayReasons reasons={dayGroup.dayReasons} planDate={dayGroup.planDate} />
                             <DayAccommodationBar
                               dayNumber={dayGroup.dayNumber}
@@ -4533,8 +4533,10 @@ function TripPlanningContent({
                                       ) : null}
 
                                       {/* Pills Row: Weather & Category / Tags + Bottom-right Edit Controls */}
-                                      <div className="flex items-center justify-between gap-1.5 flex-wrap w-full">
-                                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                                      {/* One wrapping row: the pills, then the edit and remove buttons pushed right (ml-auto). They sit
+                                          beside the last pill (Log expense) when they fit, else on their own line, still at the right. */}
+                                      <div className="flex items-center gap-1.5 flex-wrap w-full">
+                                        <div className="contents">
                                           {/* Weather pill: its icon and temperature */}
                                           {!communityView && (
                                             <ActivityWeatherTile
@@ -4702,17 +4704,6 @@ function TripPlanningContent({
                         <h2 className="font-display text-lg font-bold leading-tight">
                           {selectedLocation.name}
                         </h2>
-                        {selectedLocation.description && (
-                          <p className="text-xs text-muted mt-1.5 leading-relaxed">
-                            {selectedLocation.description}
-                          </p>
-                        )}
-                        {selectedLocation.estimatedCostUsd != null && (
-                          <p className="text-xs text-muted mt-1.5 flex items-center gap-1.5">
-                            <CostBadge visit={selectedLocation} />
-                            <span>{selectedLocation.costNote ?? "Estimated cost for one traveler"}</span>
-                          </p>
-                        )}
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
@@ -4755,13 +4746,28 @@ function TripPlanningContent({
                       </div>
                     </div>
 
+                    {selectedLocation.description && (
+                      <p className="text-xs text-muted mt-1.5 leading-relaxed">
+                        {selectedLocation.description}
+                      </p>
+                    )}
+                    {selectedLocation.estimatedCostUsd != null && (
+                      <p className="text-xs text-muted mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <CostBadge visit={selectedLocation} />
+                        <span>{selectedLocation.costNote ?? "Estimated cost for one traveler"}</span>
+                      </p>
+                    )}
+
                     {(selectedLocation.nights != null ||
                       selectedLocation.type ||
                       selectedLocation.status ||
                       selectedLocation.timeWindow ||
                       selectedLocation.startTime ||
                       selectedLocation.dayNumber != null) && (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4 pt-3 border-t border-border">
+                      <div className="mt-4 pt-3 border-t border-border">
+                      {/* Each fact keeps its own width and wraps to the next line only when it doesn't fit: all in a
+                          row when there's room, else the day and time side by side and the rest below, else stacked. */}
+                      <div className="wp-stop-facts">
                         {selectedLocation.dayNumber != null && (
                           <div>
                             <p className="text-xs text-muted">Day &amp; Date</p>
@@ -4857,6 +4863,7 @@ function TripPlanningContent({
                             </p>
                           </div>
                         )}
+                      </div>
                       </div>
                     )}
 
@@ -5474,9 +5481,6 @@ function TripPlanningContent({
                             {shownTripStyles.length} included • {shownExcludedStyles.length} excluded
                           </span>
                         </h4>
-                        <p className="text-xs text-muted mt-0.5">
-                          Click card to cycle (Include → Exclude → Off), or use ✓ / ✕ buttons. Waypoint customizes recommendations around included styles and avoids excluded ones.
-                        </p>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

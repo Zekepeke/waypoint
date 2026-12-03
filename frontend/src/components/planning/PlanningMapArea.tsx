@@ -120,9 +120,6 @@ export default function PlanningMapArea({
         <div className="w-full h-full flex flex-col items-center justify-center bg-surface text-muted p-6 text-center select-none">
           <div className="w-8 h-8 rounded-full border-2 border-amber border-t-transparent animate-spin mb-3 shadow-xs" />
           <p className="text-sm font-semibold text-ink">Loading trip itinerary & route...</p>
-          <p className="text-xs text-muted mt-1 max-w-xs">
-            Preparing locations and calculating routes before initializing the map.
-          </p>
         </div>
       ) : locations.length === 0 && !startCityName && !destinationCityName ? (
         <div className="w-full h-full flex flex-col items-center justify-center bg-surface text-muted p-6 text-center select-none">

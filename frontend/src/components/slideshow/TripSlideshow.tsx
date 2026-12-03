@@ -147,7 +147,10 @@ export default function TripSlideshow({ tripId, trip, plan, photos, myUid, onClo
           {atEnd && (
             <div className="wp-slideshow-end">
               <p>That&apos;s the trip.</p>
-              <button type="button" onClick={() => { setIndex(0); setPlaying(true); }}>Watch again</button>
+              <div className="wp-slideshow-end-actions">
+                <button type="button" onClick={() => { setIndex(0); setPlaying(true); }}>Watch again</button>
+                <button type="button" className="wp-slideshow-end-close" onClick={onClose}>Close</button>
+              </div>
             </div>
           )}
         </>

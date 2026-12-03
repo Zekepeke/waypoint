@@ -100,7 +100,7 @@ Then delete that conversation from the switcher.
 The day tabs under the trip name decide what the itinerary shows: "ALL DAYS" or one day ("DAY 3 Barcelona").
 
 Each day has a thin sticky strip (its name, date and temperature) and a card under it with the weather, the "Events" and "Regenerate this day" buttons, the planner's reasons and the hotel.
-In "ALL DAYS" the two buttons sit on their own line under the weather; with one day selected they sit above its detailed weather and hourly forecast.
+The two buttons sit side by side on their own row under the weather, both in "ALL DAYS" and with one day selected (there, under its detailed weather and hourly forecast).
 
 1. Select the "DAY 3 Barcelona" tab (Saturday Dec 12).
    Its weather shows Rain and a 90% chance from the override, and the planner's reason is worded under it ("Outdoor stops kept out of the rain from 11 AM to 5 PM.").
@@ -115,7 +115,7 @@ In "ALL DAYS" the two buttons sit on their own line under the weather; with one 
 ### 2. Story 10: events near a day (2 minutes)
 
 1. With "ALL DAYS" selected, click "Events" in Day 2's card (Friday Dec 11), under its weather: the "Events nearby" dialog opens.
-   (Fallback: select the "DAY 2 Barcelona" tab; "Events" is at the top of its card.)
+   (Fallback: select the "DAY 2 Barcelona" tab; "Events" is in its card, under the detailed weather and hourly forecast.)
 2. Say: "Ticketmaster hasn't approved our key yet, so this is sample data in their exact format. The code path is the same."
 3. Pin one event ("Add to plan", then "Add to plan" again to confirm its times), and show it on Friday at its time and what made way for it.
    Pin a daytime one (the Family Magic Show at 11:00), so the evening concert is still free for step 3.

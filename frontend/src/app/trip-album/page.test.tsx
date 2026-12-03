@@ -63,6 +63,7 @@ const api = vi.hoisted(() => ({
   deleteJournalEntry: vi.fn(),
   downloadTripMemories: vi.fn(),
   saveFinalJournalEntry: vi.fn(),
+  getTripMembers: vi.fn(),
 }));
 vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), ...api }));
 
@@ -742,6 +743,24 @@ describe("a trip's shared photo album", () => {
     });
   });
 
+  it("shows who added each photo as their profile circle, on the album only", async () => {
+    const withPhoto = { ...WORKSPACE, trip: { ...WORKSPACE.trip, tripMembers: { ...WORKSPACE.trip.tripMembers,
+      "uid-2": { userId: "uid-2", username: "ana", role: "owner", photoUrl: "https://example.com/ana.jpg" } } } };
+    api.getTripWorkspace.mockResolvedValue(withPhoto);
+    api.getTripAlbum.mockResolvedValue({ photos: [photo("a1"), photo("a2", { uploadedBy: "gone", uploadedByUsername: "sam" })],
+      remaining: 10 });
+    const { container } = render(<TripAlbumPage />);
+    await userEvent.click(await screen.findByRole("tab", { name: /Photos/ }));
+    const circles = [...container.querySelectorAll(".wp-album-tile .wp-album-tile-by")];
+    expect(circles.map((c) => c.getAttribute("title"))).toEqual(["Added by @ana", "Added by @sam"]);
+    expect(circles[0].tagName).toBe("IMG"); // their profile photo
+    expect(circles[0]).toHaveAttribute("src", "https://example.com/ana.jpg");
+    expect(circles[1].textContent).toBe("S"); // someone who's left: their initial
+    // Not part of the photo: the opened photo is just the picture.
+    await userEvent.click(screen.getAllByRole("button", { name: /^Open photo/ })[0]);
+    expect(screen.getByRole("dialog").querySelector(".wp-album-tile-by")).toBeNull();
+  });
+
   describe("the group's ratings and downloads", () => {
     it("shows the trip's rating, each place's group score and the group's favorite", async () => {
       const review = (uid: string, stars: number, text = "") => ({ activityKey: "belem", placeName: "Belém Tower", day: 1,
@@ -853,7 +872,27 @@ describe("a trip's shared photo album", () => {
     it("any member ends it, for everyone; going back to planning stays the owner's", async () => {
       render(<TripAlbumPage />);  // uid-1 is an editor here
       expect(await screen.findByRole("button", { name: "End trip early" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Download photos & journal" })).toBeNull(); // once it's finished
       expect(screen.queryByRole("button", { name: "Back to planning" })).toBeNull();
+    });
+
+    it("while the trip is on, its members are managed as while it's planned", async () => {
+      const owned = { ...WORKSPACE, trip: { ...WORKSPACE.trip,
+        tripMembers: { "uid-1": { userId: "uid-1", username: "traveler", role: "owner" },
+                       "uid-2": { userId: "uid-2", username: "ana", role: "editor" } } } };
+      api.getTripWorkspace.mockResolvedValue(owned);
+      api.getTripMembers.mockResolvedValue({
+        members: [{ uid: "uid-1", username: "traveler", role: "owner", joinedAt: "" },
+                  { uid: "uid-2", username: "ana", role: "editor", joinedAt: "" }],
+        pendingInvites: [{ uid: "uid-3", username: "sam" }],
+      });
+      render(<TripAlbumPage />);
+      await userEvent.click(await screen.findByRole("button", { name: "Members" }));
+      const dialog = screen.getByRole("dialog", { name: "Members" });
+      expect(await within(dialog).findByText("@ana")).toBeInTheDocument();
+      expect(within(dialog).getByText("@sam")).toBeInTheDocument(); // invited, not joined yet
+      expect(within(dialog).getByRole("searchbox", { name: "Invite people" })).toBeInTheDocument(); // the owner invites
+      expect(api.getTripMembers).toHaveBeenCalledWith("trip-1");
     });
 
     it("once ended, it's final: no more ratings, and the slideshow is beside Trip Wrapped", async () => {
@@ -862,7 +901,11 @@ describe("a trip's shared photo album", () => {
       render(<TripAlbumPage />);
       expect(await screen.findByRole("link", { name: "Photo slideshow" })).toHaveAttribute("href", "/trip-slideshow?id=trip-1");
       expect(screen.getByRole("link", { name: "Open Trip Wrapped" })).toBeInTheDocument();
+      api.downloadTripMemories.mockResolvedValue(undefined);
+      await userEvent.click(screen.getByRole("button", { name: "Download photos & journal" }));
+      expect(api.downloadTripMemories).toHaveBeenCalledWith("trip-1", "memories");
       expect(screen.queryByRole("button", { name: "End trip early" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Members" })).toBeNull(); // its people are final too
       await userEvent.click(screen.getByRole("tab", { name: /Reviews/ }));
       expect(screen.queryByRole("button", { name: /Rate the trip|Change your ratings/ })).toBeNull();
     });

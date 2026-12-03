@@ -12,7 +12,7 @@ import { routes } from "@/lib/routes";
 
 /** The profile page's tabs, which hold everything that used to sit under Settings. */
 const PROFILE_LINKS = [
-  { label: "Account & username", href: routes.profile },
+  { label: "Account & username", href: routes.account },
   { label: "Trip preferences", href: `${routes.profile}?tab=preferences` },
   { label: "Password & security", href: `${routes.profile}?tab=password` },
 ];

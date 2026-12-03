@@ -119,6 +119,10 @@ def accept_invite(db: FirestoreClient, caller: UserOut, invite_id: str) -> Invit
         raise InviteNotPending()
     if outcome == "trip_gone":
         raise TripNotFound("This trip no longer exists, so the invite can't be accepted.")
+    if outcome == "trip_ended":
+        from app.errors import TripEnded
+
+        raise TripEnded("This trip has ended, so the invite can't be accepted.")
     invite = invites_repo.get_invite(db, invite_id)
     if invite is None:  # removed from the trip between the transaction and this read
         raise InviteNotFound()

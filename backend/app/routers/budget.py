@@ -25,13 +25,14 @@ from app.schemas.users import UserOut
 from app.services import group_budget, receipt_scan
 from app.services import rooms as rooms_service
 from app.services import trip_costs
+from app.services.trip_ended import refuse_ended_trip_edits
 from recommendation_system.api import service as recommender_service
 from trip_assistant.api.attachments import _declared_too_large
 from trip_assistant.api.dependencies import get_json_completer
 from trip_assistant.attachments.sniff import MAX_BYTES
 from trip_assistant.llm.client import JSONCompleter
 
-router = APIRouter(prefix="/trips", tags=["budget"])
+router = APIRouter(prefix="/trips", tags=["budget"], dependencies=[Depends(refuse_ended_trip_edits)])  # an ended trip takes no edits
 
 _ERRORS: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorResponse},
