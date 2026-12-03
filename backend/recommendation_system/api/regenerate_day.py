@@ -19,7 +19,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from google.cloud.firestore import Client as FirestoreClient
 from pydantic import ConfigDict, Field, ValidationError
@@ -37,6 +37,7 @@ from app.errors import (
     RegenerateTooFewPlaces,
     TripConflict,
 )
+from app.schemas.pinned_items import PinnedItem
 from app.schemas.trips import TripOut
 from app.services import pinned_items as pinned_service
 from recommendation_system.api.service import stored_bubbles, stored_stops
@@ -133,6 +134,17 @@ class DayInputs:
 
 def load_inputs(db: FirestoreClient, trip: TripOut, when: date) -> DayInputs:
     latest = repo.load_latest(db, trip.id)
+    return inputs_from(trip, latest, lambda: repo.load_days(db, trip.id), lambda: repo.read_pool(db, trip.id).places(),
+                       when)
+
+
+def inputs_from(trip: TripOut, latest: Optional[dict[str, Any]], days: Callable[[], Sequence[Day]],
+                places: Callable[[], Sequence[Recommendation]], when: date,
+                extra_pins: Sequence[PinnedItem] = ()) -> DayInputs:
+    """The inputs from what's already been read: the assistant's replan_day passes the plan as its turn's draft would
+    leave it (so a day replanned after other edits doesn't take places they put elsewhere) and the pins it proposed
+    (`extra_pins`, kept on the day like the trip's own). `days` and `places` are read only once the settings check
+    passes."""
     if latest is None:
         raise RecommendationsNotGenerated()
     raw_request = latest.get("request") or {}
@@ -150,23 +162,24 @@ def load_inputs(db: FirestoreClient, trip: TripOut, when: date) -> DayInputs:
         raise RegenerateSettingsChanged() from exc
     if _settings(current) != _settings(stored):
         raise RegenerateSettingsChanged()
-    days = repo.load_days(db, trip.id)
-    day = next((d for d in days if d.date == when), None)
+    all_days = list(days())
+    day = next((d for d in all_days if d.date == when), None)
     if day is None:
         raise PlanDayNotFound()
     stop = next((s for s in stored_stops(latest) if s.index == day.stop_index), None)
     if day.kind != "explore" or stop is None:
         raise RegenerateNotStayDay()
-    places = repo.read_pool(db, trip.id).places()
+    pool = list(places())
     taken_out = current.preferences.excluded_activities
     ids = {p.place_id for p in taken_out if p.place_id}
     names = {p.name.strip().lower() for p in taken_out if p.name}
-    left_out = {r.place_id for r in places
+    left_out = {r.place_id for r in pool
                 if r.place_id in ids or (r.wikidata or "") in ids or r.name.strip().lower() in names}
+    pins = [*trip.pinned_items, *extra_pins]
     return DayInputs(
-        trip=trip, day=day, other_days=[d for d in days if d.date != when], places=places,
+        trip=trip, day=day, other_days=[d for d in all_days if d.date != when], places=pool,
         bubbles=stored_bubbles(latest), stop=stop, request=stored,
-        pinned=[b for b in pinned_service.placeable(trip.pinned_items, trip.start_date, trip.end_date) if b.day == when],
+        pinned=[b for b in pinned_service.placeable(pins, trip.start_date, trip.end_date) if b.day == when],
         left_out=left_out)
 
 

@@ -10,13 +10,14 @@ go back to "suggested" so they're offered again.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import date
 from typing import Optional
 
 from app.errors import PlanEditInvalid
 from recommendation_system.budget import meal_cost, meal_kind_at
 from recommendation_system.config import RecommenderConfig
-from recommendation_system.domain import LatLng, Place
+from recommendation_system.domain import LatLng
 from recommendation_system.places.opening_hours import parse_opening_hours
 from recommendation_system.scheduling.timing import sunday_weekday, travel_minutes
 from recommendation_system.schemas import Activity, Day, LatLngOut, Recommendation
@@ -128,14 +129,16 @@ def _point(location: Optional[LatLngOut]) -> Optional[LatLng]:
 
 def apply_plan_edits(
     days: list[Day], recs: list[Recommendation], edit: PlanEditRequest, config: RecommenderConfig,
-    *, check_hours: bool = True,
+    *, check_hours: bool = True, extra_pinned: Optional[Mapping[str, tuple[date, Activity]]] = None,
 ) -> tuple[list[Day], list[Recommendation]]:
     """(the edited days, the recommendations whose status or scheduled date changed). Raises PlanEditInvalid
     when the edit doesn't fit the stored plan: a day it doesn't have, a place that isn't one of the trip's, the
     same place twice, visits out of time order, a pinned stop moved, retimed or left out (only removing its pinned
     item takes it out: services/pinned_items.py), or (with `check_hours`) a visit scheduled when the place is closed.
     The assistant's changes pass check_hours=False: the traveler asked for them, so a closed place is a warning on
-    the change's card (trip_assistant/changes/verify.py), not a refusal."""
+    the change's card (trip_assistant/changes/verify.py), not a refusal.
+    `extra_pinned`: pinned stops not saved yet (pinned_id -> (day, stop)), held to the same rules as saved ones: the
+    pins an assistant change proposes (Story 12)."""
     stored = {d.date: d for d in days}
     if len(edit.days) != len(stored) or {d.date for d in edit.days} != set(stored):
         raise PlanEditInvalid("This trip's plan changed since the page loaded. Reload the page to see it.")
@@ -143,6 +146,7 @@ def apply_plan_edits(
     planned = {a.place_id: (d.date, a) for d in days for a in d.activities if a.place_id}
     placeholders = {a.name: a for d in days for a in d.activities if not a.place_id and a.source != "pinned"}
     pinned = {a.pinned_id: (d.date, a) for d in days for a in d.activities if a.source == "pinned" and a.pinned_id}
+    pinned.update(extra_pinned or {})
     scored = {r.place_id: r for r in recs}
 
     placed: dict[str, date] = {}

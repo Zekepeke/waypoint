@@ -19,6 +19,7 @@ from typing import Any, Generic, Optional, TypeVar
 from google.cloud.firestore import Client as FirestoreClient
 from pydantic import BaseModel, ValidationError
 
+from app.schemas.events import EventOut, EventsResponse
 from app.schemas.flights import FlightRouteResult
 from app.schemas.trips import TripOut
 from app.services.weather import WeatherService
@@ -73,6 +74,8 @@ PlaceSearcher = Callable[[TripOut, str], Awaitable[tuple[list[FoundPlace], list[
 PlaceLoader = Callable[[str], Awaitable[Optional[Recommendation]]]
 # A file this traveler shared in the conversation, by id, with everything read from it.
 AttachmentLoader = Callable[[str], Awaitable[Optional[Attachment]]]
+# Events near the trip on a day (Story 10's GET /trips/{id}/events: Ticketmaster, or its development fixture).
+EventLookup = Callable[[date], Awaitable[EventsResponse]]
 
 
 @dataclass
@@ -102,6 +105,9 @@ class ToolContext:
     # Files shared in the conversation's replayed history and with this question, by id; read_shared_file loads one.
     shared_files: dict[str, SharedFile] = field(default_factory=dict)
     load_attachment: Optional[AttachmentLoader] = None
+    find_events: Optional[EventLookup] = None
+    # Events find_events returned this turn, by id: propose_event only pins one of these (Story 12).
+    events_seen: dict[str, EventOut] = field(default_factory=dict)
     _forecasts: Optional[dict[date, DayWeather]] = field(default=None, repr=False)
     _places: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
     _stored: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
@@ -277,7 +283,11 @@ class ToolRegistry:
         if tool is None or args is None:
             return ToolResult(call.id, call.name, encode_result({"error": error}), ok=False)
         try:
-            payload = await tool.run(args, ctx)
+            if tool.read_only:
+                payload = await tool.run(args, ctx)
+            else:  # edit tools build on the turn's draft one at a time (changes/draft.py)
+                async with ctx.change_draft.lock:
+                    payload = await tool.run(args, ctx)
         except Exception:
             logger.exception("Assistant tool %s failed (trip %s)", call.name, ctx.trip_id)
             return ToolResult(call.id, call.name, encode_result({"error": "This lookup failed. Don't guess the answer."}), ok=False)

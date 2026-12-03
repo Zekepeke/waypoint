@@ -7,6 +7,7 @@ The order here is the order the model sees them in; keep it stable (it's part of
 """
 
 from trip_assistant.tools.read.attachments import ReadSharedFile
+from trip_assistant.tools.read.events import FindEvents
 from trip_assistant.tools.read.hotel import GetHotel
 from trip_assistant.tools.read.itinerary import FindInItinerary, GetDay, GetPlaceDetails
 from trip_assistant.tools.read.places import PlacesNear
@@ -19,5 +20,5 @@ from trip_assistant.tools.registry import AnyTool
 READ_TOOLS: list[AnyTool] = [
     GetDay(), FindInItinerary(), GetPlaceDetails(), PlacesNear(), GetSuggestions(), GetWeather(), GetBudget(),
     GetTripDetails(), GetRoute(), GetTravelTime(), CheckSchedule(), GetFlight(), SearchPlaces(),
-    GetHotel(), ReadSharedFile(),
+    GetHotel(), ReadSharedFile(), FindEvents(),
 ]

@@ -112,10 +112,31 @@ def _check_times(body: PinnedItemCreate) -> tuple[str, str]:
     return start, end
 
 
-def _same_source(a: PinnedItem, b: PinnedItem) -> bool:
+def same_source(a: PinnedItem, b: PinnedItem) -> bool:
     """Both come from the same provider's same item (one Ticketmaster event, whatever its times)."""
     return (a.source_ref is not None and b.source_ref is not None
             and (a.source_ref.provider, a.source_ref.id) == (b.source_ref.provider, b.source_ref.id))
+
+
+def overlap_problem(item: PinnedItem, items: Iterable[PinnedItem], first: date, last: date) -> Optional[str]:
+    """Why `item` can't be pinned beside `items` (pinned items never overlap one another, nor the time a booked
+    flight clears), or None. Also used for the pins the assistant proposes (Story 12)."""
+    start, end = minutes(item.start_time), minutes(item.end_time)
+    block = block_of(item, first, last)
+    for other in items:
+        if other.date != item.date:
+            continue
+        if overlaps(minutes(other.start_time), minutes(other.end_time), start, end):
+            return f"This overlaps {other.title} ({other.start_time}-{other.end_time}). Remove it first."
+        if overlaps(minutes(other.start_time), minutes(other.end_time), block.busy_start, block.busy_end):
+            when = "before it lands" if block.clears == "before" else "after it leaves"
+            return f"{other.title} ({other.start_time}-{other.end_time}) is {when}. Remove it first."
+        other_block = block_of(other, first, last)  # an arriving flight saved already: nothing before it
+        if overlaps(other_block.busy_start, other_block.busy_end, start, end):
+            when = (f"lands at {other.end_time}: nothing can go before it" if other_block.clears == "before"
+                    else f"leaves at {other.start_time}: nothing can go after it")
+            return f"{other.title} {when} that day."
+    return None
 
 
 def _trip_dates(data: dict[str, Any]) -> tuple[date, date]:
@@ -142,7 +163,7 @@ def _other_days(db: FirestoreClient, trip_id: str, transaction: Any, first: date
     return [Day.model_validate(s.to_dict()) for s in db.get_all(refs, transaction=transaction) if s.exists]
 
 
-def _without_venue(days: list[Day], block: FixedBlock) -> tuple[list[Day], list[tuple[Day, Displaced]]]:
+def without_venue(days: list[Day], block: FixedBlock) -> tuple[list[Day], list[tuple[Day, Displaced]]]:
     """The other days that have the item's venue as a stop, without it (back to the suggestions), and those stops
     with the day they were on. The pinned stop is the visit; a must-visit there is the traveler's own choice and
     stays."""
@@ -249,23 +270,11 @@ def add_pinned_item(
                                          f"({first.isoformat()} to {last.isoformat()}).")
         items = stored_items(data)
         block = block_of(item, first, last)
-        if item.source_ref and any(_same_source(other, item) for other in items):
+        if item.source_ref and any(same_source(other, item) for other in items):
             raise AlreadyPinned()  # the same event twice, not an overlap with a different one
-        for other in items:
-            if other.date != item.date:
-                continue
-            if overlaps(minutes(other.start_time), minutes(other.end_time), minutes(start), minutes(end)):
-                raise PinnedOverlap(f"This overlaps {other.title} ({other.start_time}-{other.end_time}). "
-                                    "Remove it first.")
-            if overlaps(minutes(other.start_time), minutes(other.end_time), block.busy_start, block.busy_end):
-                when = "before it lands" if block.clears == "before" else "after it leaves"
-                raise PinnedOverlap(f"{other.title} ({other.start_time}-{other.end_time}) is {when}. "
-                                    "Remove it first.")
-            other_block = block_of(other, first, last)  # an arriving flight saved already: nothing before it
-            if overlaps(other_block.busy_start, other_block.busy_end, minutes(start), minutes(end)):
-                when = (f"lands at {other.end_time}: nothing can go before it" if other_block.clears == "before"
-                        else f"leaves at {other.start_time}: nothing can go after it")
-                raise PinnedOverlap(f"{other.title} {when} that day.")
+        clash = overlap_problem(item, items, first, last)
+        if clash:
+            raise PinnedOverlap(clash)
         # Every read before any write: the day, the trip's other days, then the places that make way for the item.
         snap = _day_ref(db, trip_id, item.date).get(transaction=transaction)
         if snap.exists:
@@ -281,7 +290,7 @@ def add_pinned_item(
             # A must-visit in the time a booked flight clears makes way (with a warning): the flight was booked.
             placement = place_pinned(day, block, config, away_km=away,
                                      must_visit="make_way" if block.clears else "refuse")  # MustVisitOverlap
-            venue_days, venue_stops = _without_venue(others, block)
+            venue_days, venue_stops = without_venue(others, block)
             if item.kind == "booking":  # kept so removing it can put them back (restore_made_way)
                 saved = saved.model_copy(update={
                     "made_way": [_made_way(day, d) for d in placement.displaced]

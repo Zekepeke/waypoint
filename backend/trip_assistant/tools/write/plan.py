@@ -467,7 +467,8 @@ async def propose(ctx: ToolContext, ops: Sequence[PlanOp], relaxing: Optional[in
     candidate = [day.model_copy(update={"activities": acts}) for day, acts in zip(plan.days, plan.visits)]
     try:
         edited, _ = apply_plan_edits(list(snapshot.days), [*stored, *draft.new_places.values()],
-                                     plan_edit_from(candidate), config, check_hours=False)
+                                     plan_edit_from(candidate), config, check_hours=False,
+                                     extra_pinned=draft.proposed_pins())
     except PlanEditInvalid as exc:
         return {"ok": False, "problems": [exc.message or "That edit can't be saved."],
                 "note": "Nothing was proposed. Fix this and call again."}
