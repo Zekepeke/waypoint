@@ -5,10 +5,14 @@ saves it as a pending ChangeSet (models.py) when it ends. Nothing here writes to
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Optional
 
+from app.schemas.pinned_items import PinnedItem
+from recommendation_system.scheduling.one_day import day_hash
 from recommendation_system.schemas import Activity, Day, Recommendation
 from recommendation_system.schemas.plan_edit import DayEditIn, PlanEditRequest, PlannedVisitIn
 from trip_assistant.changes.models import (
@@ -31,6 +35,27 @@ class Alternative:
     days: tuple[Day, ...]
 
 
+@dataclass(frozen=True)
+class ReplacedDay:
+    """A day the turn planned again (replan_day) or put an event in (propose_event), Story 12: saved as it is on Apply
+    rather than replayed through apply_plan_edits; `hash` is Story 11's day_hash of it. An edit later in the turn to
+    that day replaces it with the edited day."""
+
+    day: Day
+    hash: str
+
+
+@dataclass(frozen=True)
+class Step:
+    """One edit tool call that went into the draft (Story 12): the call as made, so the proposal can be built again
+    without a step the validator refuses (changes/validate.py), the change-log lines it added and the days it changed."""
+
+    tool: str
+    arguments: str
+    lines: tuple[str, ...]
+    dates: frozenset[date]
+
+
 # Applying a settings change plans the trip again, which replaces the itinerary's edits; the two can't be one change.
 MIXED = ("A change to the trip's settings plans the itinerary again, so it can't be combined with itinerary edits in "
          "one proposal. Propose one now and the other after it's applied.")
@@ -50,6 +75,15 @@ class ChangeDraft:
     booked: set[str] = field(default_factory=set)  # visits booked at a fixed time (visit_key): alternatives keep them
     conflicts: list[ConflictView] = field(default_factory=list)  # the plan edit's warnings, structured
     alternatives: list[Alternative] = field(default_factory=list)  # versions of it without the blocking ones
+    # Story 12: days planned again this turn, by date, and the events it pins (saved to trip.pinnedItems on Apply).
+    replaced: dict[date, ReplacedDay] = field(default_factory=dict)
+    pin_items: list[PinnedItem] = field(default_factory=list)
+    steps: list[Step] = field(default_factory=list)
+    sample_pins: set[str] = field(default_factory=set)  # pins of development-fixture events (marked "Sample")
+    left_out: list[str] = field(default_factory=list)  # what the proposal check left out, and why (for the card)
+    # Edit tools in one round run concurrently and read the draft across awaits: each holds this for its whole run
+    # (tools/registry.py), so one can't build on a draft another is about to replace.
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
 
     @property
     def is_empty(self) -> bool:
@@ -73,11 +107,48 @@ class ChangeDraft:
         last call's; `notes` are what one edit ran into (a visit cut short, an excluded place put back), kept for the
         rest of the turn."""
         self.days = tuple(days)
+        self._keep_replaced()
         self.summary.extend(lines)
         self.notes.extend(n for n in notes if n not in self.notes)
         self.warnings = [*warnings, *self.notes]
         self.conflicts = list(conflicts)
         self.alternatives = list(alternatives)
+
+    def replace_days(self, days: Sequence[Day], replaced: Sequence[Day], line: str, warnings: Sequence[str] = (),
+                     notes: Sequence[str] = (), conflicts: Sequence[ConflictView] = ()) -> None:
+        """`days`: the plan with each of `replaced` in place of its date's day."""
+        for day in replaced:
+            self.replaced[day.date] = ReplacedDay(day, day_hash(day))
+        self.propose_days(days, [line], warnings, notes=notes, conflicts=conflicts)
+
+    def record_step(self, tool: str, arguments: str, before: Sequence[Day], lines_before: int) -> None:
+        """After an edit tool call added to the draft: `before` is the plan as it was, `lines_before` the change log's
+        length then."""
+        old = {d.date: _visits(d) for d in before}
+        changed = frozenset(d.date for d in self.days or () if old.get(d.date) != _visits(d))
+        self.steps.append(Step(tool, arguments, tuple(self.summary[lines_before:]), changed))
+
+    def _keep_replaced(self) -> None:
+        """A replanned day an edit left as it was stays exactly as planned (apply_plan_edits rebuilds each visit from
+        its place, which would lose what the planner worked out); one an edit changed becomes the edited day."""
+        if not self.replaced or self.days is None:
+            return
+        days = list(self.days)
+        for i, day in enumerate(days):
+            kept = self.replaced.get(day.date)
+            if kept is None:
+                continue
+            if _visits(day) == _visits(kept.day):
+                days[i] = kept.day
+            else:
+                self.replaced[day.date] = ReplacedDay(day, day_hash(day))
+        self.days = tuple(days)
+
+    def proposed_pins(self) -> dict[str, tuple[date, Activity]]:
+        """The stops of the pins this turn proposed, as apply_plan_edits' extra_pinned takes them."""
+        ids = {item.id for item in self.pin_items}
+        return {a.pinned_id: (d.date, a) for d in self.days or () for a in d.activities
+                if a.source == "pinned" and a.pinned_id in ids}
 
     def plan_edit(self) -> Optional[PlanEditRequest]:
         return plan_edit_from(self.days) if self.days is not None else None
@@ -102,6 +173,10 @@ def plan_edit_from(days: Sequence[Day]) -> PlanEditRequest:
 
 def _slot(activity: Activity) -> tuple[str, str]:
     return activity.start_time, activity.end_time
+
+
+def _visits(day: Day) -> list[tuple[str, str, str]]:
+    return [(visit_key(a), a.start_time, a.end_time) for a in day.activities]
 
 
 def build_preview(before: Sequence[Day], after: Sequence[Day]) -> ChangePreview:

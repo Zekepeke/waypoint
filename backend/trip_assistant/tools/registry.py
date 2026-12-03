@@ -19,6 +19,7 @@ from typing import Any, Generic, Optional, TypeVar
 from google.cloud.firestore import Client as FirestoreClient
 from pydantic import BaseModel, ValidationError
 
+from app.schemas.events import EventOut, EventsResponse
 from app.schemas.flights import FlightRouteResult
 from app.schemas.trips import TripOut
 from app.services.weather import WeatherService
@@ -73,6 +74,8 @@ PlaceSearcher = Callable[[TripOut, str], Awaitable[tuple[list[FoundPlace], list[
 PlaceLoader = Callable[[str], Awaitable[Optional[Recommendation]]]
 # A file this traveler shared in the conversation, by id, with everything read from it.
 AttachmentLoader = Callable[[str], Awaitable[Optional[Attachment]]]
+# Events near the trip on a day (Story 10's GET /trips/{id}/events: Ticketmaster, or its development fixture).
+EventLookup = Callable[[date], Awaitable[EventsResponse]]
 
 
 @dataclass
@@ -102,6 +105,12 @@ class ToolContext:
     # Files shared in the conversation's replayed history and with this question, by id; read_shared_file loads one.
     shared_files: dict[str, SharedFile] = field(default_factory=dict)
     load_attachment: Optional[AttachmentLoader] = None
+    find_events: Optional[EventLookup] = None
+    # Events find_events returned this turn, by id: propose_event only pins one of these (Story 12).
+    events_seen: dict[str, EventOut] = field(default_factory=dict)
+    sample_events: set[str] = field(default_factory=set)  # those from the development fixture, not real listings
+    # Whether this member may change the trip (owners and editors): find_events adds an event only for them.
+    can_edit: bool = False
     _forecasts: Optional[dict[date, DayWeather]] = field(default=None, repr=False)
     _places: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
     _stored: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
@@ -158,6 +167,11 @@ class Tool(ABC, Generic[ArgsT]):
     def label(self, args: ArgsT) -> str:
         """What the chat shows while this runs, e.g. "Checking day 2"."""
         return "Looking that up"
+
+    def label_in(self, args: ArgsT, ctx: "ToolContext") -> str:
+        """The label with the turn's context to word it from (the trip's dates: "Replanning Saturday"). Story 12's
+        tools override it; the others use label()."""
+        return self.label(args)
 
     @abstractmethod
     async def run(self, args: ArgsT, ctx: ToolContext) -> Mapping[str, object]:
@@ -266,18 +280,27 @@ class ToolRegistry:
         except (json.JSONDecodeError, ValidationError) as exc:
             return tool, None, f"Invalid arguments: {_short_error(exc)}"
 
-    def label(self, call: ToolCall) -> str:
+    def label(self, call: ToolCall, ctx: Optional[ToolContext] = None) -> str:
         tool, args, _ = self._parse(call)
         if tool is None or args is None:
             return "Looking that up"
-        return tool.label(args)
+        return tool.label_in(args, ctx) if ctx is not None else tool.label(args)
 
     async def dispatch(self, call: ToolCall, ctx: ToolContext) -> ToolResult:
         tool, args, error = self._parse(call)
         if tool is None or args is None:
             return ToolResult(call.id, call.name, encode_result({"error": error}), ok=False)
         try:
-            payload = await tool.run(args, ctx)
+            if tool.read_only:
+                payload = await tool.run(args, ctx)
+            else:  # edit tools build on the turn's draft one at a time (changes/draft.py)
+                draft = ctx.change_draft
+                async with draft.lock:
+                    before = draft.current_days(ctx.snapshot.days if ctx.snapshot else ())
+                    lines_before = len(draft.summary)
+                    payload = await tool.run(args, ctx)
+                    if payload.get("ok") is True:  # what it added, so the validator can leave it out again
+                        draft.record_step(call.name, call.arguments or "{}", before, lines_before)
         except Exception:
             logger.exception("Assistant tool %s failed (trip %s)", call.name, ctx.trip_id)
             return ToolResult(call.id, call.name, encode_result({"error": "This lookup failed. Don't guess the answer."}), ok=False)

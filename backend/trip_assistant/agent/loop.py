@@ -29,6 +29,7 @@ from trip_assistant.agent.events import (
     ToolStarted,
     TurnFailed,
 )
+from trip_assistant.changes.validate import CHECK_LABEL, CHECK_TOOL, LeftOut, ProposalCheck
 from trip_assistant.agent.links import clean_links, ids_in_tool_result, link_names, merge_names, names_in_tool_result
 from trip_assistant.conversations.models import MessageUsage, NewMessage, SharedFile, StoredToolCall
 from trip_assistant.llm.client import LLMClient
@@ -50,7 +51,7 @@ logger = logging.getLogger(__name__)
 
 MAX_TOOL_ROUNDS = 3
 # A turn that can propose an edit gets one more round: an edit tool may send its draft back to be revised.
-MAX_EDIT_TOOL_ROUNDS = 4
+MAX_EDIT_TOOL_ROUNDS = 5  # Story 12: a multi-step message (find events, replan, pin) needs a round more
 ANSWER_MAX_TOKENS = 400
 # Past this, no new model call starts; each call is also bounded by the client's own timeout. Groq sometimes takes
 # 12-13 s to start answering (seen in evals, 2026-10-26), so a lookup turn needs room for one slow call.
@@ -77,6 +78,8 @@ NO_PROPOSAL_MADE = (
     "offering one.")
 # The model sometimes ends a turn with no text after its lookups (seen in edit evals, 2026-10-30); asked once more,
 # it answers from the results it already has.
+# The provider's words when the model calls a tool on a call that offered none (Story 12).
+_CALLED_A_TOOL = re.compile(r"tool choice is none|called a tool", re.IGNORECASE)
 NO_ANSWER_GIVEN = "Answer the traveler now, in plain words, from what the tools returned."
 
 
@@ -160,6 +163,7 @@ async def run_turn(
     deadline_s: float = TURN_DEADLINE_S,
     max_tool_rounds: int = MAX_TOOL_ROUNDS,
     hidden_tools: frozenset[str] = frozenset(),
+    proposal_check: Optional[ProposalCheck] = None,
 ) -> AsyncIterator[AgentEvent]:
     """`prompt` already ends with the question (see prompts.builder); `question` is the text to save for it, and
     `files` the files shared with it.
@@ -201,6 +205,24 @@ async def run_turn(
     asked_to_propose = False
     asked_to_answer = False
     edit_problems: list[str] = []  # what the last refused edit tool call said, for the fallback answer
+    # Story 12: the proposal check (changes/validate.py). Its first findings are taken out and sent back once for the
+    # model to fix; the proposal is checked again before the turn ends, and what's still wrong is left out.
+    checks = 0
+    checked: Optional[tuple[object, int]] = None  # (the draft, its steps) when last found clean or cleaned
+    left_out: list[LeftOut] = []
+    repaired = False  # the model was sent the first check's findings
+
+    async def check_proposal() -> AsyncIterator[Union[StreamEvent, list[LeftOut]]]:
+        nonlocal checks, checked
+        checks += 1
+        call_id = f"{CHECK_TOOL}-{checks}"
+        yield ToolStarted(call_id, CHECK_TOOL, CHECK_LABEL)
+        assert proposal_check is not None
+        issues = await proposal_check.issues(ctx)
+        dropped = await proposal_check.drop(ctx, issues) if issues else []
+        checked = (ctx.change_draft, len(ctx.change_draft.steps))
+        yield ToolFinished(call_id, CHECK_TOOL, not issues)
+        yield dropped
     try:
         while True:
             if time.monotonic() - started > deadline_s:
@@ -224,7 +246,23 @@ async def run_turn(
                     elif isinstance(event, Completed):
                         usage.add(event.usage)
                         model = event.model
-            except LLMToolCallRejected:
+            except (LLMToolCallRejected, LLMUnavailable) as exc:
+                # Story 12: on the last call, sent without tools, the model sometimes calls one anyway and the
+                # provider refuses the request ("Tool choice is none, but model called a tool", seen in evals
+                # 2026-12-03). The turn ends with what its tools already drafted, answered in code.
+                if not offered and (isinstance(exc, LLMToolCallRejected) or _CALLED_A_TOOL.search(str(exc))):
+                    fallback = _fallback_answer(ctx, edit_problems) if rounds else None
+                    if fallback is None:
+                        raise
+                    logger.info("Model called a tool on the last, tool-less call (trip %s); answering from the "
+                                "draft", ctx.trip_id)
+                    if answer_parts:
+                        yield AnswerReset()
+                    answer_parts = [fallback]
+                    yield AnswerDelta(fallback)
+                    break
+                if not isinstance(exc, LLMToolCallRejected):  # (a subclass of LLMUnavailable)
+                    raise
                 # The provider refused a malformed tool call before we saw it; the model usually writes a valid
                 # one when asked again (sampling isn't deterministic). Twice in a turn, or after text has already
                 # streamed, is a real failure.
@@ -249,6 +287,22 @@ async def run_turn(
                 logger.info("Turn ended without an answer (trip %s); asking for one", ctx.trip_id)
                 messages.append(ChatMessage(role="user", content=NO_ANSWER_GIVEN))
                 continue
+            if (not calls and proposal_check is not None and checks == 0 and not ctx.change_draft.is_empty
+                    and time.monotonic() - started < deadline_s):
+                dropped: list[LeftOut] = []
+                async for item in check_proposal():
+                    if isinstance(item, list):
+                        dropped = item
+                    else:
+                        yield item
+                if dropped:  # one repair: the model gets the findings and one more round to propose a fix
+                    left_out = dropped
+                    repaired = True
+                    messages.append(ChatMessage(role="assistant", content=text or None))
+                    messages.append(ChatMessage(role="user", content=proposal_check.repair_prompt(dropped)))
+                    max_tool_rounds = max(max_tool_rounds, rounds + 1)
+                    yield AnswerReset()
+                    continue
             if not calls or rounds > max_tool_rounds:  # an answer, or still asking after being told to stop
                 break
 
@@ -261,7 +315,7 @@ async def run_turn(
             else:
                 for call in calls:
                     tools_used.append(call.name)
-                    yield ToolStarted(call.id, call.name, registry.label(call))
+                    yield ToolStarted(call.id, call.name, registry.label(call, ctx))
                 results = list(await asyncio.gather(*(registry.dispatch(call, ctx) for call in calls)))
             for result in results:
                 if result.name in write_tools:
@@ -294,6 +348,28 @@ async def run_turn(
         yield TurnFailed(ASSISTANT_ERROR, "Something went wrong while answering. Please try again.")
         return
 
+    if proposal_check is not None and not ctx.change_draft.is_empty and (
+            checked is None or checked[0] is not ctx.change_draft or checked[1] != len(ctx.change_draft.steps)):
+        # Never saved or shown unchecked: whatever the turn added since the last check (the repair) is checked too.
+        # After a repair the model proposed again, so what the first check took out was its to fix or let go: only
+        # what this check takes out is reported. With no repair, both are.
+        try:
+            async for item in check_proposal():
+                if isinstance(item, list):
+                    left_out = list(item) if repaired else [*left_out, *item]
+                else:
+                    yield item
+        except Exception:
+            logger.exception("Checking the proposal failed (trip %s)", ctx.trip_id)
+            finish("error")
+            yield TurnFailed(ASSISTANT_ERROR, "Something went wrong while checking the proposed change. Please try "
+                                              "again.")
+            return
+    if left_out and proposal_check is not None:
+        ctx.change_draft.left_out = [f"{item.change} ({item.reason})" for item in left_out]  # the card shows them too
+        note = " " + proposal_check.left_out_sentence(left_out)
+        answer_parts.append(note)
+        yield AnswerDelta(note)
     answer = link_names(clean_links("".join(answer_parts).strip(), known), names)
     if not answer and rounds:
         answer = link_names(_fallback_answer(ctx, edit_problems) or "", names)

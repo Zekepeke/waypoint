@@ -736,11 +736,11 @@ export function ActivityWeatherTile({
   const isChilly = temp != null && temp <= 50;
 
   const tipText = isRainLikely
-    ? "Rain forecast — keep an umbrella handy"
+    ? "Rain forecast, keep an umbrella handy"
     : isVeryHot
-    ? "Warm conditions — stay hydrated"
+    ? "Warm conditions, stay hydrated"
     : isChilly
-    ? "Cooler air — dress in layers"
+    ? "Cooler air, dress in layers"
     : "Ideal weather for this stop";
 
   if (variant === "pill") {

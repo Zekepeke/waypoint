@@ -158,10 +158,10 @@ def test_a_change_without_conflicts_gets_no_alternatives() -> None:
 def test_a_booking_stays_put_and_a_planned_meal_at_that_time_gives_way() -> None:
     ctx = _ctx()
     out = _propose(ctx, {"op": "book", "new_place": "Septime", "day": 2, "start": "19:30", "end": "21:15"})
-    assert "overlap" in _kinds(ctx)
-    assert out["alternatives"] == ["Without Dinner Place, since Septime is a meal at that time"]
-    assert _visits(ctx.change_draft.alternatives[0].days, 2) == [
-        ("Eiffel Tower", "10:00", "12:00"), ("Septime", "19:30", "21:15")]
+    # Story 12: the planned dinner it overlaps gives way in the proposal itself (no overlap left to warn about).
+    assert "overlap" not in _kinds(ctx) and not out.get("alternatives")
+    assert out["change_log"] == ["Book Septime on day 2, 19:30-21:15 instead of Dinner Place"]
+    assert _visits(ctx.change_draft.days or (), 2) == [("Eiffel Tower", "10:00", "12:00"), ("Septime", "19:30", "21:15")]
 
 
 # ---- the card's options end to end ----

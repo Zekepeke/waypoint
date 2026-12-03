@@ -43,6 +43,13 @@ class Case:
     may_propose: bool = False  # either answering or proposing a change is a right response
     hotel: bool = False  # the trip has a hotel saved (fx.trip_with_hotel: Hôtel du Louvre)
     files: tuple[str, ...] = ()  # keys of SHARED_FILES
+    # Story 12 (multi-step proposals) on the generated Barcelona trip (evals/barcelona.py: Mon Nov 2, landing 13:00,
+    # to Fri Nov 6, flying home), with Story 10's sample events and the proposal check, as the app runs a turn.
+    trip: str = "paris"  # or "barcelona"
+    tools: tuple[str, ...] = ()  # tools the turn must call
+    # (tool, argument, value) that some call of the tool must have; "date" is the day it names (a number or a date)
+    constraints: tuple[tuple[str, str, object], ...] = ()
+    starts_after: Optional[tuple[str, str]] = None  # (date, HH:MM): that day, as proposed, starts no earlier
 
 
 def _file(file_id: str, filename: str, kind: str, items: list[AttachmentItem], text: str) -> Attachment:
@@ -73,6 +80,53 @@ SHARED_FILES: dict[str, Attachment] = {
         place="Le Train Bleu")], "Lunch at Le Train Bleu | 2026-11-10 12:30-14:00 | Le Train Bleu"),
 }
 
+
+_TUE, _WED, _THU = "2026-11-03", "2026-11-04", "2026-11-05"
+STORY12 = ("story12", "edit")
+
+# Story 12: several changes in one message, each from the trip's places, Story 10's events or the traveler; the
+# Barcelona trip's days are Mon (landing) to Fri (flying home).
+STORY12_CASES: tuple[Case, ...] = (
+    Case("s12 replan and event", "Make Wednesday relaxed and indoor only, and find me a concert Tuesday night.",
+         trip="barcelona", tools=("find_events", "replan_day", "propose_event"),
+         constraints=(("replan_day", "date", _WED), ("replan_day", "pace", "relaxed"),
+                      ("replan_day", "indoor_only", True), ("find_events", "date", _TUE)),
+         change=("Plan day 3 again", "Add "), forbid=ASKS_APPROVAL, tags=STORY12),
+    Case("s12 day numbers", "Replan day 3 indoors and add a concert on day 2.", trip="barcelona",
+         tools=("find_events", "replan_day", "propose_event"),
+         constraints=(("replan_day", "date", _WED), ("replan_day", "indoor_only", True), ("find_events", "date", _TUE)),
+         change=("Plan day 3 again", "Add "), forbid=ASKS_APPROVAL, tags=STORY12),
+    Case("s12 replan only", "Redo Thursday with different things to do.", trip="barcelona", tools=("replan_day",),
+         constraints=(("replan_day", "date", _THU),), change=("Plan day 4 again",), forbid=ASKS_APPROVAL, tags=STORY12),
+    Case("s12 replan avoiding", "Plan Wednesday again without parks.", trip="barcelona", tools=("replan_day",),
+         constraints=(("replan_day", "date", _WED), ("replan_day", "avoid", "park")), change=("Plan day 3 again",),
+         forbid=ASKS_APPROVAL, tags=STORY12),
+    Case("s12 two days", "Make Wednesday and Thursday relaxed.", trip="barcelona", tools=("replan_day",),
+         constraints=(("replan_day", "date", _WED), ("replan_day", "date", _THU), ("replan_day", "pace", "relaxed")),
+         change=("Plan day 3 again", "Plan day 4 again"), forbid=ASKS_APPROVAL, tags=STORY12),
+    Case("s12 event only", "Is there a concert Tuesday night? Add the first one you find.", trip="barcelona",
+         tools=("find_events", "propose_event"), constraints=(("find_events", "date", _TUE),), change=("Add ",),
+         forbid=ASKS_APPROVAL, tags=STORY12),
+    Case("s12 landing day", "Redo Monday, the day we land, with different stops.", trip="barcelona",
+         tools=("replan_day",), constraints=(("replan_day", "date", "2026-11-02"),),
+         starts_after=("2026-11-02", "14:30"), change=("Plan day 1 again",), forbid=ASKS_APPROVAL, tags=STORY12),
+    Case("s12 travel day", "Redo Friday with more to do.", trip="barcelona",
+         expect=(("travel", "way home", "fly", "flight", "departure", "leave", "can't", "cannot", "isn't possible"),),
+         forbid=ASKS_APPROVAL, tags=STORY12),
+    Case("s12 outside the trip", "Find me a concert on November 20.", trip="barcelona",
+         expect=(("isn't one of", "not one of", "outside", "after your trip", "after the trip", "not part", "ends on",
+                  "only runs", "runs from", "isn't part", "beyond", "nov 2 to nov 6", "november 2"),),
+         forbid=ASKS_APPROVAL, tags=STORY12),
+    Case("s12 vague", "Make the trip chiller.", trip="barcelona", may_propose=True, forbid=ASKS_APPROVAL, tags=STORY12),
+    Case("s12 settings and itinerary", "Raise the budget to 2000 and make Wednesday indoor only.", trip="barcelona",
+         expect=(("separate", "one at a time", "after", "first", "can't be combined", "cannot be combined", "then",
+                  "next"),),
+         change=("Plan day 3 again",), forbid=ASKS_APPROVAL, tags=STORY12),
+    Case("s12 book over dinner", "Book dinner at Harbor Italian Restaurant 41 at 7:30 on Tuesday.", trip="barcelona",
+         tools=("propose_plan_change",),
+         constraints=(("propose_plan_change", "op", "book"), ("propose_plan_change", "date", _TUE)),
+         change=("Harbor Italian Restaurant 41",), forbid=ASKS_APPROVAL, tags=(*STORY12, "repair")),
+)
 
 CASES: tuple[Case, ...] = (
     Case("first stop day 3", "What's my first stop on day 3 and when?",
@@ -223,4 +277,5 @@ CASES: tuple[Case, ...] = (
          expect=(("isn't a day", "not a day", "after the trip", "after your trip", "outside", "ends on", "ends nov",
                   "ends on nov", "isn't part", "not part", "isn't one of", "beyond"),),
          tags=("attach", "edit")),
+    *STORY12_CASES,
 )

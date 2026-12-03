@@ -307,6 +307,13 @@ async def _booked_visit(ctx: ToolContext, plan: Plan, ref: str, address: Optiona
     return activity_from_recommendation(rec, plan.config)
 
 
+def _planned_meals_over(plan: Plan, i: int, start: str, length: int) -> list[Activity]:
+    """The planner's meals on day `i` that a visit from `start` for `length` minutes would overlap."""
+    begin, end = minutes(start), minutes(start) + length
+    return [a for a in plan.visits[i] if a.is_meal and a.source not in ("pinned", "user") and not a.must_visit
+            and minutes(a.start_time) < end and begin < minutes(a.end_time)]
+
+
 def _planned(plan: Plan, ref: str, places: Sequence[Recommendation]) -> Optional[str]:
     """The place_id of the planned stop `ref` names, if it names exactly one already on the itinerary."""
     by_id = [a for day in plan.visits for a in day if a.place_id and a.place_id == ref]
@@ -360,9 +367,16 @@ async def _run_op(ctx: ToolContext, plan: Plan, op: PlanOp, places: Sequence[Rec
                 "op": "retime" if same_day else "move", "stop": planned, "new_place": None,
                 "day": None if same_day else op.day}), places)
         visit = await _booked_visit(ctx, plan, ref, op.address)
-        placed = plan.place(i, visit, op.start, _length(op, visit.name, op.start, default_minutes(visit, config)))
+        length = _length(op, visit.name, op.start, default_minutes(visit, config))
+        # Story 12: a booking at the time the traveler gave takes the place of a planned meal it overlaps (the
+        # planner's, not a pinned item, a must-visit or their own stop): they won't eat dinner twice.
+        meals = _planned_meals_over(plan, i, op.start, length)
+        for meal in meals:
+            plan.remove(i, meal)
+        placed = plan.place(i, visit, op.start, length)
         ctx.change_draft.booked.add(visit_key(placed))
-        return f"Book {placed.name} on day {op.day}, {placed.start_time}-{placed.end_time}"
+        instead = f" instead of {', '.join(m.name for m in meals)}" if meals else ""
+        return f"Book {placed.name} on day {op.day}, {placed.start_time}-{placed.end_time}{instead}"
     if op.op == "add":
         ref = op.new_place or op.stop
         if not ref:
@@ -467,7 +481,8 @@ async def propose(ctx: ToolContext, ops: Sequence[PlanOp], relaxing: Optional[in
     candidate = [day.model_copy(update={"activities": acts}) for day, acts in zip(plan.days, plan.visits)]
     try:
         edited, _ = apply_plan_edits(list(snapshot.days), [*stored, *draft.new_places.values()],
-                                     plan_edit_from(candidate), config, check_hours=False)
+                                     plan_edit_from(candidate), config, check_hours=False,
+                                     extra_pinned=draft.proposed_pins())
     except PlanEditInvalid as exc:
         return {"ok": False, "problems": [exc.message or "That edit can't be saved."],
                 "note": "Nothing was proposed. Fix this and call again."}

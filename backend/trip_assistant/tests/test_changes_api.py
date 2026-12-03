@@ -16,10 +16,12 @@ RELAX_DAY_1 = [
 ]
 
 
-def _propose(harness: Harness, scripts: list[Any] = RELAX_DAY_1) -> tuple[str, list[tuple[str, dict[str, object]]]]:
+def _propose(harness: Harness, scripts: list[Any] = RELAX_DAY_1,
+             question: str = "Relax day 1") -> tuple[str, list[tuple[str, dict[str, object]]]]:
     harness.llm.scripts = list(scripts)
     conversation_id = str(harness.client.post(harness.url(), json={}).json()["id"])
-    response = harness.client.post(harness.url(f"/{conversation_id}/messages"), json={"content": "Relax day 1"})
+    # The question names the days the scripted edit changes: the proposal check (Story 12) holds a change to them.
+    response = harness.client.post(harness.url(f"/{conversation_id}/messages"), json={"content": question})
     assert response.status_code == 200
     return conversation_id, parse_sse(response.text)
 
@@ -78,7 +80,7 @@ def test_a_change_into_a_closed_slot_carries_its_warning_and_still_applies(harne
     _, events = _propose(harness, [
         tool_calls(("propose_plan_change", '{"ops":[{"op":"move","stop":"Louvre","day":2}]}')),
         reply("I'd move the Louvre to day 2. Heads up: it's closed on Tuesdays."),
-    ])
+    ], question="Move the Louvre to day 2")
     change = _change(events)
     assert any("closed on Tuesdays" in w for w in change["warnings"])
 
@@ -151,7 +153,7 @@ def test_undo_puts_the_trip_back_exactly(harness: Harness) -> None:
         tool_calls(("propose_plan_change", '{"ops": [{"op": "replace", "stop": "Musée Rodin", '
                                            '"new_place": "Sainte-Chapelle"}]}')),
         reply("Drafted: Sainte-Chapelle instead of Musée Rodin on day 3."),
-    ])
+    ], question="Swap Musée Rodin for Sainte-Chapelle on day 3")
     change_id = _change(events)["id"]
     before_days = [d.model_dump() for d in harness.changes.plan(TRIP_ID)]
     before_statuses = {pid: (r.status, r.scheduled_date) for pid, r in harness.changes.recs[TRIP_ID].items()}

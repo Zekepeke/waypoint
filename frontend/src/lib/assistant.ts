@@ -1,4 +1,12 @@
-import { ApiError, apiRequest, apiUrl, authHeaders, errorFromResponse, type PlanSuggestion } from "@/lib/api";
+import {
+  ApiError,
+  apiRequest,
+  apiUrl,
+  authHeaders,
+  errorFromResponse,
+  type PlanDayReason,
+  type PlanSuggestion,
+} from "@/lib/api";
 import { localNowIso, parseFrames, type Frame } from "@/lib/assistantFormat";
 
 export { splitPlaceLinks, type AnswerPart } from "@/lib/assistantFormat";
@@ -33,6 +41,8 @@ export type AssistantVisit = {
   location?: { lat: number; lng: number } | null;
   /** How it differs from the plan as it is (none: unchanged). */
   change?: AssistantVisitChange | null;
+  /** Where it came from: "pinned", "user" (the traveler's own) or the planner's (Story 12: kept ones are marked). */
+  source?: string | null;
 };
 
 export type AssistantDayDiff = {
@@ -67,6 +77,22 @@ export type AssistantAlternative = {
   undoneAt?: string | null;
 };
 
+/** An event a proposal pins (Story 12). `sample`: from the development fixture, not a real listing. */
+export type AssistantEventLine = { title: string; start: string; end: string; venue: string; sample: boolean };
+
+/** One change in a proposal (Story 12): a day planned again with its settings and the planner's reasons, an event
+ * pinned, or another edit or setting in words. */
+export type AssistantProposalLine = {
+  kind: "replan" | "event" | "edit" | "settings";
+  text: string;
+  onDate?: string | null;
+  dayNumber?: number | null;
+  pace?: string | null;
+  indoorOnly?: boolean;
+  reasons?: PlanDayReason[];
+  event?: AssistantEventLine | null;
+};
+
 /** A change the assistant proposed (Story 9): nothing about the trip changes until the traveler applies it. */
 export type AssistantChangeSet = {
   id: string;
@@ -82,6 +108,10 @@ export type AssistantChangeSet = {
   preview: { days: AssistantDayDiff[]; fields: AssistantFieldDiff[] };
   /** Applying it plans the itinerary again from new trip settings (dates, budget, pace, styles, must-visits, stops). */
   replans?: boolean;
+  /** Story 12: one line per change (empty on older proposals: the summary is shown). */
+  lines?: AssistantProposalLine[];
+  /** Story 12: what the proposal check left out, and why. */
+  leftOut?: string[];
   createdAt: string;
   appliedAt?: string | null;
   discardedAt?: string | null;

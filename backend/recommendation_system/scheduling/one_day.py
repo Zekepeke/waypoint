@@ -125,11 +125,17 @@ def regenerate_stay_day(
     constraints: DayConstraints,
     exclude_ids: Iterable[str],
     config: RecommenderConfig,
+    fixed_must_visits: bool = False,
 ) -> Day:
-    kept = [a for a in day.activities if a.source == "user"]
+    """`fixed_must_visits` (the assistant's replan_day, Story 12): the day's must-visits stay at their times, put back
+    like the traveler's own stops, instead of being planned again with the rest."""
+    kept = [a for a in day.activities
+            if a.source == "user" or (fixed_must_visits and a.must_visit and a.source == "planner")]
     blocks = [b for b in pinned_blocks if b.day == day.date] + [kept_stop_block(a, day, stop.location) for a in kept]
     on_other_days = {a.place_id for d in other_days for a in d.activities if a.place_id}
-    musts = {a.place_id for a in day.activities if a.must_visit and a.place_id and a.source == "planner"}
+    musts = set() if fixed_must_visits else {
+        a.place_id for a in day.activities if a.must_visit and a.place_id and a.source == "planner"}
+    fixed_ids = {a.place_id for a in kept if a.place_id and fixed_must_visits}  # already on the day: not again
     planned_now = {a.place_id for a in day.activities if a.place_id and not a.is_meal} - musts
     avoid_kinds = set(constraints.avoid.categories)
     meal_kinds = set(config.meals.categories)
@@ -152,7 +158,7 @@ def regenerate_stay_day(
         "own" (all of it, and the day's current planner stops back in). Each from fresh candidates and context (planning
         changes their statuses and the restaurants used). Returns the day, its new stops, the places and the pace."""
         ctx = context()
-        leave_out = on_other_days | set(exclude_ids) | set(constraints.avoid.place_ids)
+        leave_out = on_other_days | set(exclude_ids) | set(constraints.avoid.place_ids) | fixed_ids
         if step != "own":
             leave_out |= planned_now
         scored = [_scored(r) for r in places if r.status in ELIGIBLE and r.segment == f"stop:{stop.index}"]
@@ -167,7 +173,7 @@ def regenerate_stay_day(
                     and not (constraints.indoor_only and is_outdoor(sc, config)))
 
         activities = [sc for sc in scored if sc.category not in meal_kinds and wanted(sc)]
-        meals = [sc for sc in scored if sc.category in meal_kinds and sc.place.id not in on_other_days
+        meals = [sc for sc in scored if sc.category in meal_kinds and sc.place.id not in on_other_days | fixed_ids
                  and sc.place.id not in constraints.avoid.place_ids and sc.category not in avoid_kinds
                  and (sc.place.id in musts or not sc.candidate.must_visit)]  # another day's must-visit meal stays there
         stop_bubbles = [b for b in bubbles if b.stop_index == stop.index]

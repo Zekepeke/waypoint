@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from functools import lru_cache
 from collections.abc import Sequence
 from typing import Optional
@@ -13,6 +14,7 @@ from app.config import Settings, get_settings
 from app.dependencies import get_weather_service, get_wikipedia_service, require_profile, require_trip_role
 from app.errors import AssistantUnavailable
 from app.firebase import get_db
+from app.schemas.events import EventsResponse
 from app.schemas.places import PlaceSearchResult
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
@@ -35,6 +37,7 @@ from trip_assistant.llm.client import GroqJSONCompleter, GroqLLMClient, JSONComp
 from trip_assistant.tools.read import READ_TOOLS
 from trip_assistant.tools.write import WRITE_TOOLS
 from trip_assistant.tools.registry import (
+    EventLookup,
     FlightLookup,
     FoundPlace,
     OffTripPlace,
@@ -141,6 +144,22 @@ def get_flight_lookup() -> tuple[Optional[FlightLookup], bool]:
     if not client.is_configured:
         return None, False
     return get_destination_flight_route, client.is_test_mode
+
+
+def get_event_lookup(
+    trip: TripOut = Depends(require_trip_member),
+    db: FirestoreClient = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> EventLookup:
+    """Story 10's events near the trip on a day (GET /trips/{id}/events, without its route): Ticketmaster, cached, or
+    the development fixture."""
+    from app.services.events.service import events_for_day
+    from recommendation_system.places.http import shared_http
+
+    async def lookup(when: date) -> EventsResponse:
+        return await events_for_day(db, trip.id, when, settings=settings, http=shared_http())
+
+    return lookup
 
 
 def get_tomtom() -> TomTomHours:

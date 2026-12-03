@@ -56,6 +56,7 @@ from trip_assistant.api.dependencies import (
     get_attachment_store,
     get_change_store,
     get_conversation_store,
+    get_event_lookup,
     get_llm_client,
     get_flight_lookup,
     get_place_loader,
@@ -84,6 +85,7 @@ from trip_assistant.attachments.repository import AttachmentStore
 from trip_assistant.changes.repository import ChangeStore
 from trip_assistant.changes.models import ChangeSet
 from trip_assistant.changes.service import alternative_change_sets, new_change_set
+from trip_assistant.changes.validate import ProposalCheck
 from trip_assistant.conversations.models import Conversation, SharedFile
 from trip_assistant.conversations.repository import ConversationStore
 from trip_assistant.llm.client import LLMClient
@@ -93,6 +95,7 @@ from trip_assistant.context.snapshot import TripSnapshot, load_trip_snapshot
 from trip_assistant.prompts.context_block import render_trip_section
 from trip_assistant.prompts.system import rules_for
 from trip_assistant.tools.registry import (
+    EventLookup,
     FlightLookup,
     PlaceLoader,
     PlaceSearcher,
@@ -264,6 +267,7 @@ async def send_message(
     search_places: PlaceSearcher = Depends(get_place_searcher),
     load_place: PlaceLoader = Depends(get_place_loader),
     attachments: AttachmentStore = Depends(get_attachment_store),
+    find_events: EventLookup = Depends(get_event_lookup),
 ) -> StreamingResponse:
     # Independent reads, together: the conversation, the files shared with the question and the trip's plan.
     conversation, shared, snapshot = await asyncio.gather(
@@ -291,7 +295,8 @@ async def send_message(
     ctx = ToolContext(trip_id=trip.id, trip=trip, user_id=caller.uid, db=db, snapshot=snapshot, today=today,
                       weather=weather, tomtom=tomtom, flights=flight_lookup[0], flights_test_mode=flight_lookup[1],
                       find_stop=find_stop, search_places=search_places, load_place=load_place,
-                      shared_files={**in_history, **{f.id: f for f in files}}, load_attachment=load_attachment)
+                      shared_files={**in_history, **{f.id: f for f in files}}, load_attachment=load_attachment,
+                      find_events=find_events, can_edit=registry.has_writes)
     known_ids = _itinerary_ids(snapshot) | ids_in_links(m.content or "" for m in history)
 
     async def fold_into_summary(summary: Optional[str], through: int, until: int, starts: list[int]) -> Optional[str]:
@@ -336,6 +341,8 @@ async def send_message(
             max_tool_rounds=MAX_EDIT_TOOL_ROUNDS if registry.has_writes else MAX_TOOL_ROUNDS,
             deadline_s=EDIT_TURN_DEADLINE_S if registry.has_writes else TURN_DEADLINE_S,
             hidden_tools=frozenset() if ctx.shared_files else FILE_TOOLS,
+            # Story 12: every proposal is checked in code before it's saved or shown (changes/validate.py).
+            proposal_check=ProposalCheck(registry, payload.content or "") if registry.has_writes else None,
         ):
             if not isinstance(event, TurnCompleted):
                 yield encode_event(event)

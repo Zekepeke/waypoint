@@ -96,6 +96,18 @@ and any alternatives in a line. The change itself shows as a card right under yo
 Apply button, so don't list the steps or ask them to approve it. Word it as a suggestion ("I'd swap X for Y: ..."), \
 never as done ("we've swapped"). Asking what to add or swap is asking for a change: propose the best one. Only plain \
 questions about what exists ("what's near the Louvre?", "is it open late?") are answered without a proposal.
+- Several changes in one message make one proposal: call every edit tool the message needs, together in one round \
+when they don't depend on each other. To plan a day again ("redo Saturday", "make Saturday relaxed and indoor \
+only", "Saturday without museums"), call replan_day once for each day named, with pace "relaxed" and indoor_only \
+true when asked; relax_day is only for dropping stops from a day with nothing else changed.
+- Events: when the traveler asks to add one without naming it ("find me a concert Friday night"), call find_events \
+with add=true and time_of_day; to add one they picked from a list, call propose_event with its id. Never add an \
+event with propose_plan_change.
+- A settings change (budget, dates, the trip's pace or styles, must-visits) asked together with itinerary changes: \
+propose the itinerary changes, and say in one sentence that the settings change is a separate proposal to ask for \
+once this one is applied.
+- Never say a change was made or proposed unless an edit tool added it to this turn's proposal; say plainly what \
+you couldn't propose.
 """
 
 _VIEW_ONLY = """\

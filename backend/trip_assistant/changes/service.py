@@ -30,6 +30,7 @@ from recommendation_system.scheduling.edits import apply_plan_edits
 from recommendation_system.schemas import Day, Recommendation
 from trip_assistant.changes.draft import ChangeDraft, build_preview, plan_edit_from
 from trip_assistant.changes.models import ChangePreview, ChangeSet, RecStatus, TripFieldChanges
+from trip_assistant.changes.proposal import apply_outcome, carries_days, proposal_lines, undo_trip_updates
 from trip_assistant.changes.repository import DELETE, ChangeStore, Decide, Outcome, PlanState
 from trip_assistant.context.snapshot import TripSnapshot, build_snapshot
 
@@ -44,6 +45,10 @@ def new_change_set(draft: ChangeDraft, snapshot: TripSnapshot, conversation_id: 
     plan_edit = draft.plan_edit()
     preview = build_preview(snapshot.days, draft.days) if draft.days is not None else ChangePreview()
     preview = preview.model_copy(update={"fields": list(draft.fields)})
+    # Story 12: the days saved as previewed (those still different from the plan) and the events to pin.
+    stored = {d.date: d for d in snapshot.days}
+    kept = [r for r in draft.replaced.values() if draft.days is not None and r.day in draft.days
+            and r.day != stored.get(r.day.date)]
     return ChangeSet(
         id=uuid.uuid4().hex,
         trip_id=snapshot.trip_id,
@@ -59,6 +64,11 @@ def new_change_set(draft: ChangeDraft, snapshot: TripSnapshot, conversation_id: 
         new_places=draft.booked_places(),
         trip_changes=draft.trip_changes,
         preview=preview,
+        replace_days=[r.day for r in kept] or None,
+        replace_hashes=[r.hash for r in kept],
+        pin_items=list(draft.pin_items),
+        lines=proposal_lines(draft),
+        left_out=list(draft.left_out),
     )
 
 
@@ -81,8 +91,15 @@ def alternative_change_sets(draft: ChangeDraft, change: ChangeSet, snapshot: Tri
             + [r for pid, r in draft.new_places.items() if pid in planned
                and pid not in {n.place_id for n in change.new_places}],
             "preview": build_preview(snapshot.days, alternative.days),
+            # Story 12: only the previewed days the alternative leaves as they are; it changed the others.
+            **_kept_previewed(change, alternative.days),
         }))
     return sets
+
+
+def _kept_previewed(change: ChangeSet, days: Sequence[Day]) -> dict[str, Any]:
+    pairs = [(d, h) for d, h in zip(change.replace_days or [], change.replace_hashes) if d in days]
+    return {"replace_days": [d for d, _ in pairs] or None, "replace_hashes": [h for _, h in pairs]}
 
 
 def plan_version(state: PlanState, days: Optional[Sequence[Day]] = None, *, after_bump: bool = False) -> str:
@@ -117,6 +134,9 @@ def apply_decision(caller_uid: str, config: RecommenderConfig) -> Decide:
         assert state is not None
         if plan_version(state) != change.base_version:
             raise ChangeStale()
+        if carries_days(change):  # Story 12: days saved as previewed, events pinned (changes/proposal.py)
+            return apply_outcome(change, state, with_booked(state.recs, change), caller_uid, config,
+                                 lambda days: plan_version(state, days, after_bump=True))
         if change.plan_edit is None:
             raise ChangeStale("This change has nothing to apply to the itinerary. Ask the assistant again.")
         recs = with_booked(state.recs, change)
@@ -298,6 +318,7 @@ def undo_decision(caller_uid: str) -> Decide:
             current[s.place_id].model_copy(update={"status": s.status, "scheduled_date": s.scheduled_date})
             for s in change.before_recs if s.place_id in current
         ]
-        return Outcome(change=undone, write_days=list(state.before), write_recs=restored)
+        return Outcome(change=undone, write_days=list(state.before), write_recs=restored,
+                       trip_updates=undo_trip_updates(change, state))  # Story 12: the events it pinned come out
 
     return decide
