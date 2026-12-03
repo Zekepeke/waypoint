@@ -45,6 +45,9 @@ class Story:
     backend: list[str]
     frontend: list[str]
     emulator: list[str] = field(default_factory=list)
+    # Backend files that run without the emulator but have some tests that need it (they skip themselves without):
+    # run them inside the emulator when it's available.
+    uses_emulator: bool = False
 
 
 @dataclass(frozen=True)
@@ -110,7 +113,8 @@ def run_backend(story: Story, use_emulator: bool, report: Path) -> tuple[bool, l
            "PYTHONPATH": os.pathsep.join(filter(None, [str(SCRIPTS), os.environ.get("PYTHONPATH")]))}
     files = story.backend + (story.emulator if use_emulator else [])
     pytest = [str(PYTHON), "-m", "pytest", "-q", "-p", "story_report_plugin", *files]
-    if story.emulator and use_emulator:
+    wants_emulator = bool(story.emulator) or story.uses_emulator
+    if wants_emulator and use_emulator:
         # One pytest run inside the emulator, so the emulator files run instead of skipping.
         inner = f"cd {shlex.quote(str(BACKEND))} && FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 {shlex.join(pytest)}"
         ok = run("backend (pytest, with the Firestore emulator)",
@@ -118,6 +122,8 @@ def run_backend(story: Story, use_emulator: bool, report: Path) -> tuple[bool, l
     else:
         if story.emulator:
             print(f"\n(skipping {', '.join(Path(f).name for f in story.emulator)}: no Firestore emulator)")
+        elif story.uses_emulator:
+            print("\n(no Firestore emulator: the end-to-end tests that need it will be skipped)")
         ok = run("backend (pytest)", pytest, BACKEND, env)
     if not report.exists():
         return False, []
@@ -162,8 +168,7 @@ def tally(results: list[TestResult]) -> str:
     return f"{passed}/{counted} passed ({percent})" + (f", {skipped} skipped" if skipped else "")
 
 
-def run_story(key: str, use_emulator: bool, quiet: bool, scratch: Path) -> tuple[bool, list[TestResult]]:
-    story = STORIES[key]
+def run_story(story: Story, key: str, use_emulator: bool, quiet: bool, scratch: Path) -> tuple[bool, list[TestResult]]:
     print(f"\n{'=' * 78}\n{story.title}\n{'=' * 78}")
     for line in story.checks:
         print(f"  {line}")
@@ -180,9 +185,10 @@ def run_story(key: str, use_emulator: bool, quiet: bool, scratch: Path) -> tuple
     return ok, backend + frontend
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("story", choices=[*STORIES, "all"], help="which story's tests to run")
+def main(argv: list[str] | None = None, stories: dict[str, Story] = STORIES, doc: str | None = __doc__) -> int:
+    """Run the given stories' tests (Sprint 2's by default; scripts/sprint3_tests.py passes Sprint 3's)."""
+    parser = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("story", choices=[*stories, "all"], help="which story's tests to run")
     parser.add_argument("--no-emulator", action="store_true", help="skip the Firestore emulator tests")
     parser.add_argument("-q", "--quiet", action="store_true", help="only the totals, not a line per test")
     args = parser.parse_args(argv)
@@ -198,9 +204,9 @@ def main(argv: list[str] | None = None) -> int:
         print("Firebase CLI not found, so the Firestore emulator tests will be skipped "
               "(npm install -g firebase-tools to run them).")
 
-    keys = list(STORIES) if args.story == "all" else [args.story]
+    keys = list(stories) if args.story == "all" else [args.story]
     with tempfile.TemporaryDirectory(prefix="story-tests-") as scratch:
-        outcomes = {key: run_story(key, use_emulator, args.quiet, Path(scratch)) for key in keys}
+        outcomes = {key: run_story(stories[key], key, use_emulator, args.quiet, Path(scratch)) for key in keys}
 
     if len(keys) > 1:
         print(f"\n{'=' * 78}\nAll stories")

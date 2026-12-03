@@ -83,11 +83,11 @@ export default function PackingSection({
   const headingId = `packing-section-${section.key}`;
   const bodyId = `${headingId}-items`;
   const allPacked = section.count > 0 && packed === section.count;
-  // A section that's all packed folds away on its own (until someone unchecks something); opening or closing it by
-  // hand sticks.
+  // Open until folded by hand: a section never hides itself, so checked-off items (and a section that's all packed)
+  // stay in view.
   const [openByHand, setOpenByHand] = useState<boolean | null>(null);
   const [adding, setAdding] = useState(false);
-  const open = adding || (openByHand ?? !allPacked);
+  const open = adding || (openByHand ?? true);
   // What an item added here is assigned to.
   const assignee = section.key === "unassigned" ? null : section.key;
 
