@@ -53,6 +53,19 @@ describe("the trip's photo slideshow", () => {
     expect(screen.getByText("@ana")).toBeInTheDocument();
   });
 
+  it("can be closed at the end without watching it again", () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+    render(<TripSlideshow tripId="t1" trip={TRIP} plan={PLAN} photos={PHOTOS} myUid="me" onClose={onClose} />);
+    act(() => { vi.advanceTimersByTime(SLIDE_MS); }); // a photo at a time, each timer set as the last one ends
+    act(() => { vi.advanceTimersByTime(SLIDE_MS); });
+    expect(screen.getByText("That's the trip.")).toBeInTheDocument();
+    act(() => { screen.getByRole("button", { name: "Close" }).click(); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    act(() => { screen.getByRole("button", { name: "Close the slideshow" }).click(); }); // the ✕ still works too
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
   it("plays on its own, and stops at the end", () => {
     vi.useFakeTimers();
     render(<TripSlideshow tripId="t1" trip={TRIP} plan={PLAN} photos={PHOTOS} myUid="me" onClose={vi.fn()} />);
