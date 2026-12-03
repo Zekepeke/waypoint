@@ -4271,39 +4271,43 @@ function TripPlanningContent({
                         {/* The day's details: its weather, events nearby and the night's hotel. Not sticky. */}
                         {!communityView && (
                           <div className="rounded-(--radius-md) border border-border bg-surface p-3 flex flex-col gap-2 min-w-0 overflow-hidden">
-                            <div className="flex items-start justify-between gap-2 min-w-0">
-                              <div className={isFiltered ? "w-full min-w-0 overflow-hidden" : "flex items-center gap-2 flex-wrap min-w-0"}>
-                                <DayWeatherTile
-                                  weather={dayGroup.dayWeather}
-                                  variant={isFiltered ? "detailed" : "compact"}
-                                  unit={activeTempUnit}
-                                />
-                                {!isFiltered && dayGroup.dayWeather?.condition && (
-                                  <span className="text-xs text-muted font-medium capitalize hidden sm:inline">
-                                    {dayGroup.dayWeather.condition}
-                                  </span>
-                                )}
-                              </div>
-                              {canEditMustVisit && dayGroup.planDate && (
-                                <Button
-                                  size="sm"
-                                  variant="secondary"
-                                  className="shrink-0"
-                                  aria-label={`Events near ${dayGroup.dayTitle}`}
-                                  onClick={() =>
-                                    setEventsDay({
-                                      date: dayGroup.planDate!,
-                                      label: [dayGroup.dayTitle, dayGroup.dayDate].filter(Boolean).join(" · "),
-                                    })
-                                  }
-                                >
-                                  Events
-                                </Button>
-                              )}
-                              {canEditPlan && tripId && !communityView && dayGroup.kind === "explore" && loadedTrip?.tripType !== "road_trip" && (
-                                <RegenerateDayControl tripId={tripId} day={dayGroup} onPreview={setRegen} />
+                            {/* The day's weather on its own line, then its buttons side by side, each an equal share of
+                                the card's width. */}
+                            <div className={isFiltered ? "w-full min-w-0 overflow-hidden" : "flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0"}>
+                              <DayWeatherTile
+                                weather={dayGroup.dayWeather}
+                                variant={isFiltered ? "detailed" : "compact"}
+                                unit={activeTempUnit}
+                              />
+                              {!isFiltered && dayGroup.dayWeather?.condition && (
+                                <span className="text-xs text-muted font-medium capitalize hidden sm:inline">
+                                  {dayGroup.dayWeather.condition}
+                                </span>
                               )}
                             </div>
+                            {((canEditMustVisit && dayGroup.planDate) ||
+                              (canEditPlan && tripId && dayGroup.kind === "explore" && loadedTrip?.tripType !== "road_trip")) && (
+                              <div className="flex gap-2 min-w-0 [&>button]:flex-1 [&>button]:whitespace-nowrap">
+                                {canEditMustVisit && dayGroup.planDate && (
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    aria-label={`Events near ${dayGroup.dayTitle}`}
+                                    onClick={() =>
+                                      setEventsDay({
+                                        date: dayGroup.planDate!,
+                                        label: [dayGroup.dayTitle, dayGroup.dayDate].filter(Boolean).join(" · "),
+                                      })
+                                    }
+                                  >
+                                    Events
+                                  </Button>
+                                )}
+                                {canEditPlan && tripId && !communityView && dayGroup.kind === "explore" && loadedTrip?.tripType !== "road_trip" && (
+                                  <RegenerateDayControl tripId={tripId} day={dayGroup} onPreview={setRegen} />
+                                )}
+                              </div>
+                            )}
                             <DayReasons reasons={dayGroup.dayReasons} planDate={dayGroup.planDate} />
                             <DayAccommodationBar
                               dayNumber={dayGroup.dayNumber}
