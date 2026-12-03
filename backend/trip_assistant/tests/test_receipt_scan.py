@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.receipt_scan import parse_receipt
+from app.services.receipt_scan import _cents, parse_receipt
 from trip_assistant.llm.types import LLMBusy
 from trip_assistant.tests.helpers import EDITOR, OUTSIDER, TRIP_ID, Harness
 from trip_assistant.tests.test_attachments import make_pdf, make_png
@@ -63,6 +63,20 @@ def test_without_a_subtotal_the_items_are_checked_against_the_total() -> None:
 
 # ---- the route ----
 
+
+
+@pytest.mark.parametrize(("printed", "cents"), [
+    ("12.50", 1250), (12.5, 1250), ("$1,204.00", 120400), (-3, -300), ("about ten", None), (None, None),
+    (True, None), (10**9, None),
+])
+def test_amounts_are_read_as_printed_and_nonsense_is_dropped(printed: object, cents: object) -> None:
+    assert _cents(printed) == cents
+
+
+def test_missing_tax_and_tip_are_zero_and_never_negative() -> None:
+    read = parse_receipt(_answer(tax=None, tip=-2, total=36))
+    assert (read.tax_cents, read.tip_cents) == (0, 0)
+    assert read.flags == []
 
 def test_a_member_reads_a_receipt_photo(harness: Harness) -> None:
     harness.as_user(EDITOR)

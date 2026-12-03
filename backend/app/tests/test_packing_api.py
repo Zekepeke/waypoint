@@ -56,14 +56,18 @@ def test_the_first_run_fills_the_list_with_default_assignees() -> None:
 
 
 def test_regenerating_keeps_everything_members_did_and_adds_whats_new() -> None:
-    custom = PackingItem(id="c_1", name="Board games", category="Misc", quantity=1, source="custom", created_at=T0,
+    custom = PackingItem(id="c_1", name="Camera", category="Misc", quantity=1, source="custom", created_at=T0,
                          updated_at=T0, touched=True)
+    # A member's own item, assigned to themselves (their "You" section) and checked off.
+    mine_checked = PackingItem(id="c_2", name="Board games", category="Misc", quantity=1, source="custom",
+                               created_at=T0, updated_at=T0, assignee="me", packed_by={"me": T0}, touched=True)
     assigned = _suggested("sunscreen", assignee="friend", touched=True)
     checked = _suggested("socks", packed_by={"me": T0}, touched=True)
     edited = _suggested("shirts", quantity=9, touched=True)
     untouched_gone = _suggested("swimsuit")  # its rule no longer fires
     untouched_changed = _suggested("underwear")
-    doc = PackingDoc(items={i.id: i for i in (custom, assigned, checked, edited, untouched_gone, untouched_changed)},
+    doc = PackingDoc(items={i.id: i for i in (custom, mine_checked, assigned, checked, edited, untouched_gone,
+                                              untouched_changed)},
                      dismissed={"sun_hat"})
 
     summary = merge_suggestions(doc, [
@@ -74,7 +78,9 @@ def test_regenerating_keeps_everything_members_did_and_adds_whats_new() -> None:
         _suggestion("underwear", quantity=5, reason="5 days"),
     ], now=T1, version=7, uid="me")
 
-    assert set(doc.items) == {"c_1", "s_sunscreen", "s_socks", "s_shirts", "s_underwear", "s_umbrella"}
+    assert set(doc.items) == {"c_1", "c_2", "s_sunscreen", "s_socks", "s_shirts", "s_underwear", "s_umbrella"}
+    kept = doc.items["c_2"]
+    assert (kept.name, kept.assignee, kept.packed_by) == ("Board games", "me", {"me": T0})
     assert doc.items["s_sunscreen"].assignee == "friend"  # kept, though no longer suggested
     assert doc.items["s_socks"].packed_by == {"me": T0} and doc.items["s_socks"].quantity == 1
     assert doc.items["s_shirts"].quantity == 9
@@ -265,8 +271,10 @@ def test_regenerating_after_the_itinerary_changes_keeps_members_work(packing) ->
     packing.generate(owner)
     assert "s_umbrella" not in {i["id"] for i in packing.get(owner)["items"]}
     client = packing.as_(editor)
-    custom = client.post(f"{packing.url}/items", json={"name": "Camera"}).json()
+    # The editor's own item, in their own section, checked off.
+    custom = client.post(f"{packing.url}/items", json={"name": "Board games", "assignee": editor}).json()
     custom_id = next(i["id"] for i in custom["items"] if i["source"] == "custom")
+    client.put(f"{packing.url}/items/{custom_id}/packed", json={"packed": True})
     client.patch(f"{packing.url}/items/s_first_aid", json={"assignee": owner})
     client.put(f"{packing.url}/items/s_socks/packed", json={"packed": True})
 
@@ -275,7 +283,8 @@ def test_regenerating_after_the_itinerary_changes_keeps_members_work(packing) ->
 
     assert "s_umbrella" in {i["id"] for i in listing["items"]}
     assert listing["generation"]["added"] >= 1
-    assert packing.item(listing, custom_id)["name"] == "Camera"
+    kept = packing.item(listing, custom_id)
+    assert (kept["name"], kept["assignee"], set(kept["packedBy"])) == ("Board games", editor, {editor})
     assert packing.item(listing, "s_first_aid")["assignee"] == owner
     assert set(packing.item(listing, "s_socks")["packedBy"]) == {editor}
 
