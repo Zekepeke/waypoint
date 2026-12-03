@@ -132,6 +132,28 @@ class PlanEditInvalid(DomainError): ...
 class PlanDayNotFound(DomainError): ...
 
 
+# Regenerating one day (recommendation_system/api/regenerate_day.py): what it can't do yet, and a stale preview.
+class DayConstraintsInvalid(DomainError): ...
+
+
+class RegenerateRoadTrip(DomainError): ...
+
+
+class RegenerateNotStayDay(DomainError): ...
+
+
+class RegeneratePlaceholderPlan(DomainError): ...
+
+
+class RegenerateSettingsChanged(DomainError): ...
+
+
+class RegeneratePreviewChanged(DomainError): ...
+
+
+class RegenerateTooFewPlaces(DomainError): ...
+
+
 class PersonalPlanNotFound(DomainError): ...
 
 
@@ -442,6 +464,13 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     # An assistant change set is private to the member it was proposed to, like the conversation it's in.
     ChangeNotFound: (404, "CHANGE_NOT_FOUND", "That change was not found.", None),
     PlaceNotFound: (404, "PLACE_NOT_FOUND", "That place isn't one of this trip's places.", None),
+    DayConstraintsInvalid: (400, "DAY_CONSTRAINTS_INVALID", "Those settings for the day can't be used.", "constraints"),
+    RegenerateRoadTrip: (400, "REGENERATE_ROAD_TRIP", "A road trip's days can't be rebuilt one at a time yet. Regenerate the whole trip instead.", None),
+    RegenerateNotStayDay: (400, "REGENERATE_NOT_STAY_DAY", "Only a day spent at a destination can be rebuilt. Travel days and the way home can't.", None),
+    RegeneratePlaceholderPlan: (400, "REGENERATE_PLACEHOLDER_PLAN", "This trip's plan was a placeholder. Regenerate the whole trip first.", None),
+    RegenerateSettingsChanged: (400, "REGENERATE_SETTINGS_CHANGED", "This trip's dates, stops, styles, exclusions, must-visits or pace changed since its plan was made. Regenerate the whole trip first.", None),
+    RegenerateTooFewPlaces: (400, "REGENERATE_TOO_FEW_PLACES", "Not enough places nearby fit these settings. Try without Indoor only.", "constraints"),
+    RegeneratePreviewChanged: (409, "REGENERATE_PREVIEW_CHANGED", "This day would come out differently now. Preview it again before applying.", None),
     ChangeStale: (409, "CHANGE_STALE", "The trip changed after this was proposed, so it wasn't applied. Ask the assistant again for an up-to-date change.", None),
     ChangeAlreadyDecided: (409, "CHANGE_ALREADY_DECIDED", "This change was already applied, discarded or undone.", None),
     # Files shared in the assistant chat (trip_assistant/attachments): the type is decided from the file's content.

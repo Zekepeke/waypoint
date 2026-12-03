@@ -74,6 +74,10 @@ class Settings(BaseSettings):
     # refused when VERCEL_ENV is production).
     ticketmaster_api_key: str = ""
     events_fixture: bool = False
+    # Development only (tests and demos): a JSON file of weather by date ("2026-12-05": {"precipitationChance": 90,
+    # "rainyHours": [12, 13], "sunset": "16:45"}) laid over the real weather as source "override", which the planner
+    # treats like a forecast (app/services/weather.py). Ignored when VERCEL_ENV is production.
+    dev_weather_overrides: str = ""
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,

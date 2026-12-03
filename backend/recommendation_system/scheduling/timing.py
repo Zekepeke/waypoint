@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from datetime import date
-from typing import Optional
+from typing import Optional, Sequence
 
 from recommendation_system import geo
 from recommendation_system.config import RecommenderConfig
@@ -54,11 +54,17 @@ def sunday_weekday(d: date) -> int:
     return (d.weekday() + 1) % 7
 
 
-def earliest_open(sc: ScoredCandidate, day: date, t: int, duration: int, latest_end: int, step: int) -> Optional[int]:
-    """First start >= t at which the place is open for the whole visit, finishing by latest_end."""
+def earliest_open(sc: ScoredCandidate, day: date, t: int, duration: int, latest_end: int, step: int,
+                  blocked: Sequence[tuple[int, int]] = ()) -> Optional[int]:
+    """First start >= t at which the place is open for the whole visit, finishing by latest_end, and the visit
+    overlaps none of the `blocked` windows (an outdoor place in the day's rainy hours: weather_rules.py)."""
     wday = sunday_weekday(day)
     start = t
     while start + duration <= latest_end:
+        clash = next((end for begin, end in blocked if start < end and begin < start + duration), None)
+        if clash is not None:
+            start = round_up(clash, step)  # after the rain
+            continue
         if sc.place.is_open_for(wday, start, start + duration):
             return start
         start = round_up(start + 1, step)

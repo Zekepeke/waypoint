@@ -65,7 +65,8 @@ def block_of(item: PinnedItem, first: Optional[date] = None, last: Optional[date
         end=minutes(item.end_time), location=LatLng(item.venue.lat, item.venue.lng), venue_name=item.venue.name,
         venue_place_id=item.venue.place_id, url=item.source_ref.url if item.source_ref else None,
         address=item.booking.address if item.booking else None,
-        clears=flight_clears(item, first, last) if first is not None and last is not None else None)
+        clears=flight_clears(item, first, last) if first is not None and last is not None else None,
+        meal=item.booking is not None and item.booking.type == "restaurant")
 
 
 def flight_clears(item: PinnedItem, first: date, last: date) -> Optional[Literal["before", "after"]]:

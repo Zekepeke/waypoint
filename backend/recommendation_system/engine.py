@@ -6,7 +6,7 @@ import asyncio
 import functools
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Optional, Sequence
+from typing import Any, Awaitable, Callable, Optional, Sequence
 
 from recommendation_system import budget, search
 from recommendation_system.config import RecommenderConfig
@@ -29,9 +29,15 @@ from recommendation_system.schemas import (
     StopOut,
     TransportCost,
 )
+from recommendation_system.schemas import DayWeather
 from recommendation_system.schemas.conversion import to_recommendation
 from recommendation_system.scheduling.timing import sunday_weekday
 from recommendation_system.scoring import eligible, limit_categories, score_candidates
+
+
+# Each stop's weather by date (stop index -> date -> weather), and how generate() asks for it once the stops are known.
+WeatherByStop = dict[int, dict[date, DayWeather]]
+WeatherFetch = Callable[[SearchPool], Awaitable[WeatherByStop]]
 
 
 def allocate_destination_days(total_days: int, num_stops: int) -> list[int]:
@@ -97,7 +103,7 @@ def _usual_periods(hours: str) -> Optional[tuple[dict[str, Any], ...]]:
     return tuple(periods) if periods else None
 
 
-def _give_usual_hours(candidates: list[Candidate], config: RecommenderConfig) -> None:
+def give_usual_hours(candidates: list[Candidate], config: RecommenderConfig) -> None:
     """Places with no opening hours of their own get their kind's usual hours (config usual_hours) to be scheduled
     by: a museum isn't visited at 8 AM or 9 PM just because nobody recorded when it opens."""
     for c in candidates:
@@ -114,10 +120,12 @@ async def generate(
     pool: Optional[SearchPool] = None,
     now: Optional[datetime] = None,
     pinned: Sequence[FixedBlock] = (),
+    weather: Optional[WeatherFetch] = None,
 ) -> GenerationResult:
     """Full pipeline. Pass `pool` to re-plan from a stored search (no Places calls). The departure city, which
     only prices the flight, is looked up alongside the search. `pinned`: the trip's pinned items in its dates, which
-    stay days plan around (day_clock.py); they never change the search."""
+    stay days plan around (day_clock.py); they never change the search. `weather`: each stop's weather by date, asked
+    for once the stops are known (the pool is built) and before planning; never part of the search or a score."""
     departure = budget.resolve_departure(request, client, config)
     excluded_places = list(request.excluded_places) + list(request.preferences.excluded_places)
     # Looked up alongside the search, which waits for them only when it picks a place by itself (a round trip's
@@ -128,13 +136,15 @@ async def generate(
         pool, resolved, areas = await asyncio.gather(search.build_pool(request, client, config, avoid), departure, excluded)
     else:
         resolved, areas = await asyncio.gather(departure, excluded)
-    return plan(request, pool, config, now, resolved, areas, pinned)
+    weather_by_stop = await weather(pool) if weather is not None else {}
+    return plan(request, pool, config, now, resolved, areas, pinned, weather_by_stop)
 
 
 def plan(
     request: GenerateRequest, pool: SearchPool, config: RecommenderConfig, now: Optional[datetime] = None,
     departure: Optional[ResolvedStop] = None, excluded_areas: Optional[list[search.ExcludedArea]] = None,
     pinned: Sequence[FixedBlock] = (),
+    weather_by_stop: Optional[WeatherByStop] = None,
 ) -> GenerationResult:
     """Plan the trip, then fit it to the budget: while it costs more than preferences.budgetUsd, plan again
     with expensive places scoring lower, a step stronger each time (budget.fit_strengths). Each pass is pure
@@ -157,13 +167,15 @@ def plan(
         result.budget = budget.with_estimates(result.budget, estimated_transport, per_night, result.days)
         return result
 
-    result = _plan_once(request, pool, config, now, transport, transit, 0.0, excluded_areas or [], pinned, lodging)
+    weather_by_stop = weather_by_stop or {}
+    result = _plan_once(request, pool, config, now, transport, transit, 0.0, excluded_areas or [], pinned, lodging,
+                        weather_by_stop)
     if limit is None or result.budget is None or result.budget.total_usd <= limit:
         return finished(result)
     cheapest = result.budget.total_usd
     for strength in config.budget.fit_strengths:
         attempt = _plan_once(request, pool, config, now, transport, transit, strength, excluded_areas or [], pinned,
-                             lodging)
+                             lodging, weather_by_stop)
         if attempt.budget is None:
             continue
         if attempt.budget.total_usd <= limit:
@@ -236,9 +248,11 @@ def _plan_once(
     request: GenerateRequest, pool: SearchPool, config: RecommenderConfig, now: datetime,
     transport: TransportCost, transit: float, strength: float, excluded_areas: list[search.ExcludedArea],
     pinned: Sequence[FixedBlock] = (), lodging: Optional[budget.Lodging] = None,
+    weather_by_stop: Optional[WeatherByStop] = None,
 ) -> GenerationResult:
     ctx = PlanContext.for_request(request, config)
     ctx.fixed_blocks = blocks_by_day(pinned)
+    ctx.weather_by_stop = dict(weather_by_stop or {})
     warnings = list(pool.warnings)
 
     excluded_ids: set[str] = set()
@@ -301,7 +315,7 @@ def _plan_once(
             )
         )
     ]
-    _give_usual_hours(candidates, config)
+    give_usual_hours(candidates, config)
     scored = score_candidates(candidates, search.effective_styles(request, config), config)
     limit_categories(scored, request.day_count, config)  # only a few churches and temples, the famous ones
     costs = {sc.place.id: budget.place_cost(sc.place, sc.category, config) for sc in scored}

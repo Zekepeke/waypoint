@@ -1467,6 +1467,12 @@ export interface PlanDayWeather {
   temperatureUnit?: string;
   isHistoricalAverage?: boolean;
   hourlyForecast?: PlanHourlyForecastPoint[];
+  /** "typical": what the date is usually like (past years); isHistoricalAverage is true exactly then. */
+  source?: "forecast" | "typical" | "override";
+  precipitationMm?: number | null;
+  /** Local hours (0-23) the forecast expects rain in; empty for typical days. */
+  rainyHours?: number[];
+  maxPrecipitationChance?: number | null;
 }
 
 export interface PlanWaypointWeather {
@@ -1553,6 +1559,23 @@ export interface PlanDay {
   weather?: PlanDayWeather | null;
   transitWeather?: PlanTransitWeather | null;
   imageUrl?: string | null;
+  /** Why the planner planned the day this way (lib/dayReasons.ts words them). Absent on older plans. */
+  reasons?: PlanDayReason[];
+}
+
+/** The codes the backend uses (recommendation_system/schemas/day_reasons.py). */
+export type DayReasonCode =
+  | "rain_moved"
+  | "rain_indoor_hours"
+  | "must_visit_in_rain"
+  | "sunset"
+  | "typical_weather"
+  | "regenerated";
+
+export interface PlanDayReason {
+  code: DayReasonCode;
+  /** Dates are YYYY-MM-DD, times HH:MM. */
+  params?: Record<string, string | number | boolean>;
 }
 
 export interface PlanLeg {
@@ -2838,4 +2861,70 @@ export async function removeBooking(tripId: string, itemId: string, token?: stri
   );
   rememberTripVersion(tripId, removed.version);
   return { restored: removed.restored ?? [], flightRestored: Boolean(removed.flightRestored) };
+}
+
+// ---- Regenerating one day (Story 11) ------------------------------------------------------------------------------
+
+/** How the traveler wants one day planned again. "default" pace is the trip's own. */
+export interface DayConstraints {
+  pace: "default" | "relaxed";
+  indoorOnly: boolean;
+  avoid: { placeIds: string[]; categories: string[] };
+}
+
+/** A regenerated day before it's saved: the day, its hash (Apply sends it back) and the before/after diff the trip page
+ * previews like an assistant change. */
+export interface RegeneratedDay {
+  day: PlanDay;
+  hash: string;
+  preview: { days: import("@/lib/assistant").AssistantDayDiff[] };
+}
+
+export interface RegeneratedDayApplied {
+  /** The change set it was saved as: Undo is POST /trips/{tripId}/assistant/changes/{changeId}/undo. */
+  changeId: string;
+  day: PlanDay;
+  version: number;
+}
+
+export const REGENERATE_PREVIEW_CHANGED_CODE = "REGENERATE_PREVIEW_CHANGED";
+
+const regenerateUrl = (tripId: string, date: string, step: "preview" | "apply") =>
+  `/trips/${encodeURIComponent(tripId)}/plan/days/${encodeURIComponent(date)}/regenerate/${step}`;
+
+/** Plan one day again with these settings. Nothing is saved. 400 (with the reason) for a day that can't be. */
+export function previewDayRegeneration(
+  tripId: string,
+  date: string,
+  constraints: DayConstraints,
+  excludeIds: string[] = [],
+): Promise<RegeneratedDay> {
+  return request<RegeneratedDay>(regenerateUrl(tripId, date, "preview"), {
+    method: "POST",
+    body: JSON.stringify({ constraints, excludeIds }),
+  });
+}
+
+/** Save the previewed day. 409 when it would come out differently now (REGENERATE_PREVIEW_CHANGED) or the trip changed
+ * (trip_conflict): preview it again. */
+export async function applyDayRegeneration(
+  tripId: string,
+  date: string,
+  constraints: DayConstraints,
+  excludeIds: string[],
+  hash: string,
+): Promise<RegeneratedDayApplied> {
+  const applied = await request<RegeneratedDayApplied>(
+    `${regenerateUrl(tripId, date, "apply")}?${expectedVersion(tripId)}`,
+    { method: "POST", body: JSON.stringify({ constraints, excludeIds, hash }) },
+  );
+  rememberTripVersion(tripId, applied.version);
+  return applied;
+}
+
+/** True when a regenerated day can't be applied because the trip changed since its preview. */
+export function isStaleRegeneration(err: unknown): boolean {
+  return (
+    isTripConflict(err) || (err instanceof ApiError && err.status === 409 && err.code === REGENERATE_PREVIEW_CHANGED_CODE)
+  );
 }

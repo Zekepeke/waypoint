@@ -178,7 +178,7 @@ export function buildRecommenderStops(trip: MinimalTripPlaces): StopInput[] {
   return stops;
 }
 
-import type { PlanDayWeather, TripPlanResponse, TripResponse, PlanSuggestion } from "./api";
+import type { PlanDayReason, PlanDayWeather, TripPlanResponse, TripResponse, PlanSuggestion } from "./api";
 import type { TripLocation, SwapSuggestion, PlaceInfo } from "@/app/trip-planning/page";
 
 export function formatPlanDate(dateStr?: string | null): string | null {
@@ -424,6 +424,8 @@ export interface PlanDaySummary {
   dayTitle: string;
   dayDate: string;
   dayWeather?: PlanDayWeather | null;
+  /** Why the planner planned the day this way; empty on plans made before reasons existed. */
+  dayReasons?: PlanDayReason[];
   /** "explore", "transit" (a driving day) or "departure" (a destination trip's last day: the way home only). */
   kind?: string | null;
 }
@@ -451,7 +453,7 @@ export function adaptPlanToTripLocations(
       const dayDateFormatted = hiddenDayLabel(day.date) ? "" : formatPlanDate(day.date) || `Day ${dayNum}`;
       const dayTitle = `Day ${dayNum} · ${day.stopName || `Stop ${dayNum}`}`;
       days.push({ dayNumber: dayNum, planDate: day.date, dayTitle, dayDate: dayDateFormatted, dayWeather: day.weather,
-                  kind: day.kind });
+                  dayReasons: day.reasons ?? [], kind: day.kind });
 
       (day.activities ?? []).forEach((act, actIdx) => {
         const actId = act.placeId || (act.pinnedId ? `pin-${act.pinnedId}` : `act-${dayNum}-${actIdx + 1}`);

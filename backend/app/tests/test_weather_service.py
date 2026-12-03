@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from app.services.weather import WeatherService
+from app.tests.weather_fakes import archive_response
 from recommendation_system.schemas import (
     Activity,
     ActivityWeather,
@@ -119,7 +120,7 @@ async def test_lookup_hourly_forecast_success():
 async def test_enrich_days_real_forecast_and_historical_averages():
     today = date(2026, 6, 10)
     day_in_window = today + timedelta(days=2)  # 2026-06-12 (within 14 days -> real forecast)
-    day_past_window = today + timedelta(days=15)  # 2026-06-25 (> 14 days -> historical averages)
+    day_past_window = today + timedelta(days=20)  # 2026-06-30 (past the 16-day forecast -> typical day)
     day_historical = today - timedelta(days=2)  # 2026-06-08 (in past -> None)
 
     daily_mock = {
@@ -144,6 +145,8 @@ async def test_enrich_days_real_forecast_and_historical_averages():
     }
 
     async def mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "archive-api.open-meteo.com":
+            return archive_response(request)
         if "daily" in request.url.params:
             return httpx.Response(200, json=daily_mock)
         elif "hourly" in request.url.params:
@@ -238,7 +241,7 @@ async def test_enrich_days_real_forecast_and_historical_averages():
         assert d0.activities[1].weather.temperature == 78.0  # hour 14
         assert d0.activities[1].weather.precipitation_likelihood == 5.0
 
-        # 2. Day past 14 days (2-week mark): switches to estimated historical averages
+        # 2. Day past the forecast's range: what that date is typically like (the archive)
         d1 = enriched[1]
         assert d1.weather is not None
         assert d1.weather.is_historical_average is True

@@ -233,8 +233,10 @@ class FirestoreChangeStore:
                 assert state is not None and previous is not None
                 previous.queue(tx)
                 by = acting_user(outcome.change)
-                label = {"undone": "Undid an assistant change", "applied": "Applied an assistant change"}.get(
-                    outcome.change.status, "Put the trip back after an assistant change failed")
+                labels = ({"undone": "Undid rebuilding a day", "applied": "Rebuilt a day"}
+                          if outcome.change.kind == "regenerate_day" else
+                          {"undone": "Undid an assistant change", "applied": "Applied an assistant change"})
+                label = labels.get(outcome.change.status, "Put the trip back after an assistant change failed")
                 edit = history.edit_fields(versions.stored_version(state.trip_doc) + 1, by, datetime.now(timezone.utc),
                                            label)
                 versions.queue_bump(tx, trip_ref, state.trip_doc, by, {

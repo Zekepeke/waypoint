@@ -564,6 +564,35 @@ class SuggestedPlacesConfig(BaseModel):
     road_penalty_per_km: float = 0.005
 
 
+class WeatherRulesConfig(BaseModel):
+    """How a day's weather shapes its plan (scheduling/weather_rules.py, stay.py, day_clock.py). Typical days (past
+    the forecast) never move or block anything; only a forecast or a developer's override does. Not part of the
+    search fingerprint or any place's score."""
+
+    # A forecast date at least this likely to rain trades its outdoor-heavy day for a drier date's indoor one.
+    swap_rain_chance: float = 60.0
+    # A forecast hour is rainy when it's at least this likely and brings at least this much rain (app weather.py).
+    rainy_hour_chance: float = 50.0
+    rainy_hour_mm: float = 0.2
+    # A place that needs daylight ends at least this long before sunset.
+    daylight_margin_min: int = 30
+    # Needs daylight: these categories, except places of the excluded types (a visitor center is indoors).
+    daylight_categories: list[str] = Field(default_factory=lambda: ["park", "nature", "beach", "viewpoint"])
+    indoor_types: list[str] = Field(default_factory=lambda: ["visitor_center"])
+    # Outdoor: the daylight places, these categories and types, and landmarks whose one-line summary or name names
+    # an outdoor kind. Museums only by the open-air kinds: a "memorial museum" is indoors.
+    outdoor_categories: list[str] = Field(default_factory=lambda: ["plaza"])
+    outdoor_types: list[str] = Field(default_factory=lambda: ["public_art"])
+    outdoor_landmark_categories: list[str] = Field(default_factory=lambda: ["landmark"])
+    outdoor_kinds: list[str] = Field(default_factory=lambda: [
+        "statue", "fountain", "monument", "memorial", "bridge", "square", "ruins", "pier", "castle", "fortress",
+        "cemetery", "sculpture", "sculpture garden", "statue garden", "stamp battery"])
+    outdoor_museum_kinds: list[str] = Field(default_factory=lambda: ["open-air museum", "open air museum"])
+    # Of those, the ones best seen in daylight (grounds that close or go dark), like the daylight categories.
+    daylight_kinds: list[str] = Field(default_factory=lambda: [
+        "fortress", "cemetery", "ruins", "sculpture garden", "statue garden", "open-air museum", "open air museum"])
+
+
 class RecommenderConfig(BaseModel):
     version: str
     scoring: ScoringConfig
@@ -595,6 +624,7 @@ class RecommenderConfig(BaseModel):
     budget: BudgetConfig
     destinations: DestinationListConfig = Field(default_factory=DestinationListConfig)
     suggested_places: SuggestedPlacesConfig = Field(default_factory=SuggestedPlacesConfig)
+    weather: WeatherRulesConfig = Field(default_factory=WeatherRulesConfig)
 
     @model_validator(mode="after")
     def _check_references(self) -> "RecommenderConfig":

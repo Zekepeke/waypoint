@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { PlanDayWeather, PlanActivityWeather, StopSource } from "@/lib/api";
+import type { PlanDayReason, PlanDayWeather, PlanActivityWeather, StopSource } from "@/lib/api";
 
 export type PlaceGeometry = {
   location: {
@@ -107,6 +107,8 @@ export type DayGroupedLocations = {
   dayTitle: string;
   dayDate?: string | null;
   dayWeather?: PlanDayWeather | null;
+  /** Why the planner planned the day this way (rain, sunset, typical weather). */
+  dayReasons?: PlanDayReason[];
   locations: TripLocation[];
   totalStops: number;
   /** The plan's date (YYYY-MM-DD), when the day comes from a plan. */

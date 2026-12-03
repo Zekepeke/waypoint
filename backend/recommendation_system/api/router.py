@@ -3,12 +3,12 @@ from __future__ import annotations
 import asyncio
 import inspect
 from functools import partial
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import logging
-from typing import Annotated, Optional
+from typing import Annotated, Any, Optional
 
 from pydantic import ValidationError
-from fastapi import APIRouter, Depends, Path, Query, Response
+from fastapi import APIRouter, Body, Depends, Path, Query, Response
 from google.cloud.firestore import Client as FirestoreClient
 from starlette.concurrency import run_in_threadpool
 
@@ -56,7 +56,7 @@ from app.services.hotels import stay_search
 from app.services.places import PlacesService
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
-from recommendation_system.api import service
+from recommendation_system.api import regenerate_day, service
 from recommendation_system.api.group_picks import load_new_must_visits
 from recommendation_system.api.dependencies import get_photo_finder, get_places_client
 from recommendation_system.config import RecommenderConfig, get_recommender_config
@@ -75,6 +75,8 @@ from recommendation_system.schemas.request import check_off_path
 from recommendation_system.search import off_path_km
 from app.schemas.flights import FlightRouteResponse, SideTripFlights
 from scheduling.trip_input_adapter import convert_detour_to_km, flight_times_from, trip_json_to_generate_request
+
+from trip_assistant.changes.repository import ChangeStore, FirestoreChangeStore
 from app.services.trip_ended import refuse_ended_trip_edits
 
 logger = logging.getLogger(__name__)
@@ -319,6 +321,57 @@ async def edit_plan_days(
         partial(service.save_plan_edits, db, trip.id, payload, config,
                 expected_version=expected_version, updated_by=caller.uid))
     return PlanSaved(days=days, version=version)
+
+
+def get_change_store(db: FirestoreClient = Depends(get_db)) -> ChangeStore:
+    """Where a regenerated day is kept as a change set, for Undo (trip_assistant/changes). Its own dependency: the
+    assistant's (trip_assistant/api/dependencies.py) imports this module."""
+    return FirestoreChangeStore(db)
+
+
+_REGENERATE_ERRORS: dict[int | str, dict[str, object]] = {
+    400: {"model": ErrorResponse}, 401: {"model": ErrorResponse}, 403: {"model": ErrorResponse},
+    404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}, 503: {"model": ErrorResponse},
+}
+
+
+@router.post("/{trip_id}/plan/days/{day}/regenerate/preview", response_model=regenerate_day.RegeneratedDayOut,
+             responses=_REGENERATE_ERRORS)
+async def preview_regenerated_day(
+    day: date,
+    body: Annotated[Optional[dict[str, Any]], Body()] = None,
+    trip: TripOut = Depends(require_trip_role("editor")),
+    db: FirestoreClient = Depends(get_db),
+    config: RecommenderConfig = Depends(get_recommender_config),
+) -> regenerate_day.RegeneratedDayOut:
+    """Plan one stay day again with the traveler's settings for it (pace, indoor only, places or kinds to avoid) and
+    return it with its hash and the before/after diff. Writes nothing. Owners and editors only. 400 for what can't be
+    regenerated yet (a road trip, a travel day or the way home, a placeholder plan, settings changed since the plan
+    was made) and for settings it can't use."""
+    parsed = regenerate_day.parse_body(body, regenerate_day.RegenerateDayIn)
+    await service.wait_for_pending_save(trip.id)
+    return await run_in_threadpool(regenerate_day.preview_day, db, trip, day, parsed, config)
+
+
+@router.post("/{trip_id}/plan/days/{day}/regenerate/apply", response_model=regenerate_day.RegenerateAppliedOut,
+             responses=_REGENERATE_ERRORS)
+async def apply_regenerated_day(
+    day: date,
+    body: Annotated[Optional[dict[str, Any]], Body()] = None,
+    trip: TripOut = Depends(require_trip_role("editor")),
+    expected_version: int = Depends(require_expected_version),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+    store: ChangeStore = Depends(get_change_store),
+    config: RecommenderConfig = Depends(get_recommender_config),
+) -> regenerate_day.RegenerateAppliedOut:
+    """Plan the day again from the same inputs as its preview and save it (409 regenerate_preview_changed if it comes
+    out different from the preview's hash, 409 trip_conflict if the trip moved past expectedVersion). Saved as an
+    applied change set: Undo is POST /trips/{tripId}/assistant/changes/{changeId}/undo. Nothing else changes."""
+    parsed = regenerate_day.parse_body(body, regenerate_day.RegenerateApplyIn)
+    await service.wait_for_pending_save(trip.id)
+    return await run_in_threadpool(regenerate_day.apply_day, db, store, trip, day, parsed,  # type: ignore[arg-type]
+                                   expected_version, caller.uid, config)
 
 
 def _must_visit_errors() -> dict[int | str, dict[str, object]]:
