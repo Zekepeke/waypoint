@@ -99,10 +99,14 @@ Then delete that conversation from the switcher.
 
 The day tabs under the trip name decide what the itinerary shows: "ALL DAYS" or one day ("DAY 3 Barcelona").
 
+Each day has a thin sticky strip (its name, date and temperature) and a card under it with the weather, the "Events" and "Regenerate this day" buttons, the planner's reasons and the hotel.
+In "ALL DAYS" the two buttons sit on their own line under the weather; with one day selected they sit above its detailed weather and hourly forecast.
+
 1. Select the "DAY 3 Barcelona" tab (Saturday Dec 12).
    Its weather shows Rain and a 90% chance from the override, and the planner's reason is worded under it ("Outdoor stops kept out of the rain from 11 AM to 5 PM.").
    Say: "The planner reads the forecast. Saturday is rainy, so it planned around it: outdoor stops are kept out of the rainy hours."
-2. Select "ALL DAYS" before the next step: the Regenerate and Events buttons are in each day's header, and with one day selected the other days' headers aren't shown.
+2. Select "ALL DAYS" before the next step, so Day 1 (Thursday) is on screen.
+   (Fallback: select "DAY 1 Barcelona"; its card has the same button.)
 3. On Day 1 (Thursday), use "Regenerate this day": pick Relaxed and Indoor only, Preview, then Apply, then Undo.
    Say: "One day is planned again from the trip's own places, keeping pinned items, the traveler's own stops and must-visits at their times."
 4. Reload the page after the Undo, before step 2.
@@ -110,7 +114,8 @@ The day tabs under the trip name decide what the itinerary shows: "ALL DAYS" or 
 
 ### 2. Story 10: events near a day (2 minutes)
 
-1. With "ALL DAYS" selected, click "Events" in Day 2's header (Friday Dec 11): the "Events nearby" dialog opens.
+1. With "ALL DAYS" selected, click "Events" in Day 2's card (Friday Dec 11), under its weather: the "Events nearby" dialog opens.
+   (Fallback: select the "DAY 2 Barcelona" tab; "Events" is at the top of its card.)
 2. Say: "Ticketmaster hasn't approved our key yet, so this is sample data in their exact format. The code path is the same."
 3. Pin one event ("Add to plan", then "Add to plan" again to confirm its times), and show it on Friday at its time and what made way for it.
    Pin a daytime one (the Family Magic Show at 11:00), so the evening concert is still free for step 3.

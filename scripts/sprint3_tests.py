@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Run the unit tests behind a Sprint 3 user story (4, 5 or 6) with one command.
+"""Run the unit tests behind a Sprint 3 user story (4, 5, 6 or 12) with one command.
 
     python3 scripts/sprint3_tests.py 4          # Story 4: the group packing list
     python3 scripts/sprint3_tests.py 5          # Story 5: traveling mode (start, check off, finish days, reviews)
     python3 scripts/sprint3_tests.py 6          # Story 6: the group budget (costs, splits, receipts, paying back)
-    python3 scripts/sprint3_tests.py all        # all three
+    python3 scripts/sprint3_tests.py 12         # Story 12: several trip changes in one message, one proposal
+    python3 scripts/sprint3_tests.py all        # all four
     python3 scripts/sprint3_tests.py 4 --no-emulator   # skip the Firestore emulator tests
     python3 scripts/sprint3_tests.py 6 -q              # totals only, without the line per test
 
@@ -64,6 +65,22 @@ STORIES: dict[str, Story] = {
                  f"{APP}/test_pay_links.py", "trip_assistant/tests/test_receipt_scan.py"],
         frontend=["src/components/budget/budget.test.tsx", "src/components/budget/budgetOverview.test.tsx",
                   "src/lib/splits.test.ts", "src/lib/tripCosts.test.ts"],
+    ),
+    "12": Story(
+        title="Story 12 - several trip changes in one message, reviewed as one proposal",
+        checks=[
+            "12.1 a multi-step message makes one proposal listing every change; nothing is saved before Apply",
+            "12.2 Apply saves every change in one transaction; Undo returns the trip and removes the change's pins",
+            "12.3 each assistant step shows in a live checklist, then 'Checking the proposal'",
+            "12.4 the validator (days not mentioned, kept items, overlaps, sources, booking time) gets one repair "
+            "round, then what's still wrong is left out and said on the card",
+            "12.5 a trip changed since the proposal gives 409 and the card offers Re-propose",
+        ],
+        backend=["trip_assistant/tests/test_story12_proposals.py", "trip_assistant/tests/test_story12_tools.py",
+                 "trip_assistant/tests/test_changes_api.py"],
+        emulator=["trip_assistant/tests/test_firestore_story12.py"],
+        frontend=["src/components/assistant/AssistantProposals.test.tsx",
+                  "src/components/assistant/AssistantChanges.test.tsx"],
     ),
 }
 

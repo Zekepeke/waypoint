@@ -4271,7 +4271,9 @@ function TripPlanningContent({
                         {/* The day's details: its weather, events nearby and the night's hotel. Not sticky. */}
                         {!communityView && (
                           <div className="rounded-(--radius-md) border border-border bg-surface p-3 flex flex-col gap-2 min-w-0 overflow-hidden">
-                            <div className="flex items-start justify-between gap-2 min-w-0">
+                            {/* Events and Regenerate wrap onto their own line when the weather leaves no room, so the
+                                tile never covers them; on one day they sit above the full-width detailed tile. */}
+                            <div className="flex flex-wrap items-start justify-between gap-2 min-w-0">
                               <div className={isFiltered ? "w-full min-w-0 overflow-hidden" : "flex items-center gap-2 flex-wrap min-w-0"}>
                                 <DayWeatherTile
                                   weather={dayGroup.dayWeather}
@@ -4284,6 +4286,7 @@ function TripPlanningContent({
                                   </span>
                                 )}
                               </div>
+                              <div className={`flex items-center gap-2 ml-auto shrink-0 whitespace-nowrap empty:hidden ${isFiltered ? "order-first" : ""}`}>
                               {canEditMustVisit && dayGroup.planDate && (
                                 <Button
                                   size="sm"
@@ -4303,6 +4306,7 @@ function TripPlanningContent({
                               {canEditPlan && tripId && !communityView && dayGroup.kind === "explore" && loadedTrip?.tripType !== "road_trip" && (
                                 <RegenerateDayControl tripId={tripId} day={dayGroup} onPreview={setRegen} />
                               )}
+                              </div>
                             </div>
                             <DayReasons reasons={dayGroup.dayReasons} planDate={dayGroup.planDate} />
                             <DayAccommodationBar
