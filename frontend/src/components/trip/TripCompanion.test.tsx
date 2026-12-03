@@ -616,3 +616,32 @@ describe("reviewing places while traveling (Story 5)", () => {
     expect(screen.queryByRole("form")).toBeNull();
   });
 });
+
+describe("an ended trip, seen whole", () => {
+  it("has All days, as the planner does: every day's stops in order, and the whole trip on the map", async () => {
+    render(<TripCompanion trip={TRIP} plan={PLAN} now={at("2026-07-01T10:00:00")} readOnly />);
+    await userEvent.click(screen.getByRole("tab", { name: /^All days/ }));
+    expect(screen.getByRole("tab", { name: /^All days/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("map")).toHaveAttribute("data-day", "all");
+    const whole = screen.getByRole("region", { name: "The whole trip" });
+    expect(within(whole).getAllByRole("heading", { level: 3 }).map((h) => h.textContent?.split(/(?<=Day \d)/)[0]))
+      .toEqual(["Day 1", "Day 2", "Day 3"]);
+    expect(within(whole).getAllByRole("button", { name: /^Show / }).map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Show Belém Tower on the map", "Show Jerónimos Monastery on the map",
+      "Show Pena Palace on the map", "Show Quinta da Regaleira on the map"]);
+    expect(within(whole).getByText("Nothing planned.")).toBeInTheDocument(); // day 3
+
+    await userEvent.click(within(whole).getByRole("button", { name: "Show Pena Palace on the map" }));
+    expect(screen.getByTestId("map")).toHaveAttribute("data-picked", "Pena Palace");
+
+    // A day's heading goes to that day.
+    await userEvent.click(within(whole).getByRole("button", { name: "Day 2" }));
+    expect(screen.getByTestId("map")).toHaveAttribute("data-day", "2");
+    expect(screen.getByRole("tab", { name: /^Day 2/ })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("isn't offered while the trip is still on", () => {
+    render(<TripCompanion trip={TRIP} plan={PLAN} now={at("2026-06-01T10:00:00")} />);
+    expect(screen.queryByRole("tab", { name: /^All days/ })).toBeNull();
+  });
+});

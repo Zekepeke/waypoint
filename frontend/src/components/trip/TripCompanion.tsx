@@ -161,6 +161,9 @@ export default function TripCompanion({
     shownTravelDay.current = travelingDay;
   }, [travelingDay]);
   const [picked, setPicked] = useState<string | null>(null);
+  // An ended trip can be seen whole, as the planner's All Days: every day's stops, and the whole route on the map.
+  const [allDays, setAllDays] = useState(false);
+  const showAll = allDays && readOnly;
   // Where the traveler is shows on the map from the start (the browser asks them once); "Hide where I am" stops it.
   const [locating, setLocating] = useState(() => typeof navigator !== "undefined" && navigator.geolocation != null);
   // Turned on by the traveler themselves (not just on by default): only then is a failure worth saying.
@@ -312,6 +315,21 @@ export default function TripCompanion({
     <div className="wp-companion">
       {/* The trip's days, as a calendar strip: today marked while the trip is on */}
       <div className="wp-companion-days" role="tablist" aria-label="Days of the trip">
+        {readOnly && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={showAll}
+            className="wp-companion-day"
+            onClick={() => {
+              setAllDays(true);
+              setPicked(null);
+            }}
+          >
+            <span className="wp-companion-day-number">All days</span>
+            <span className="wp-companion-day-date">{days.length} {days.length === 1 ? "day" : "days"}</span>
+          </button>
+        )}
         {days.map((d) => {
           const chip = dayState(d.dayNumber);
           return (
@@ -319,10 +337,11 @@ export default function TripCompanion({
             key={d.dayNumber}
             type="button"
             role="tab"
-            aria-selected={day === d.dayNumber}
+            aria-selected={!showAll && day === d.dayNumber}
             className="wp-companion-day"
             data-state={chip ?? undefined}
             onClick={() => {
+              setAllDays(false);
               setDay(d.dayNumber);
               setPicked(null);
               setConfirmingFinish(false);
@@ -341,6 +360,49 @@ export default function TripCompanion({
       </div>
 
       <div className="wp-companion-body">
+        {showAll ? (
+          <section className="wp-companion-schedule wp-companion-all" aria-label="The whole trip">
+            {days.map((d) => {
+              const dayStops = locations.filter((l) => l.dayNumber === d.dayNumber)
+                .sort((a, b) => (minutes(a.startTime) ?? 0) - (minutes(b.startTime) ?? 0));
+              const done = new Set((travel?.checkoffs ?? []).filter((c) => c.day === d.dayNumber).map((c) => c.activityKey));
+              return (
+                <div key={d.dayNumber} className="wp-companion-all-day">
+                  <h3 className="wp-companion-all-title">
+                    <button type="button" onClick={() => { setAllDays(false); setDay(d.dayNumber); setPicked(null); }}>
+                      Day {d.dayNumber}
+                    </button>
+                    <span className="wp-companion-muted">{dayDate(trip.startDate, d.dayNumber)}</span>
+                  </h3>
+                  {dayStops.length === 0 ? (
+                    <p className="wp-body-sm wp-companion-muted">Nothing planned.</p>
+                  ) : (
+                    <ol className="wp-companion-stops">
+                      {dayStops.map((s) => (
+                        <li key={s.id} className="wp-companion-stop" data-picked={picked === s.id || undefined}
+                          data-done={done.has(activityKey(s)) || undefined}>
+                          <button type="button" className="wp-companion-stop-main" onClick={() => setPicked(s.id)}
+                            aria-label={`Show ${s.name} on the map`}>
+                            <span className="wp-companion-time">{clock(s.startTime)}</span>
+                            <span className="min-w-0">
+                              <span className="wp-companion-stop-name">
+                                {s.name}
+                                {done.has(activityKey(s)) && <span className="wp-companion-all-done" aria-label=", done"> ✓</span>}
+                              </span>
+                              {s.category && (
+                                <span className="wp-companion-muted wp-companion-stop-meta">{s.category.replace(/_/g, " ")}</span>
+                              )}
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              );
+            })}
+          </section>
+        ) : (
         <section className="wp-companion-schedule" aria-label={`Day ${day} schedule`}>
           {(onNow || next) && (
             <div className="wp-companion-now" role="status">
@@ -483,14 +545,15 @@ export default function TripCompanion({
             </div>
           )}
         </section>
+        )}
 
-        <section className="wp-companion-map" aria-label={`Map of day ${day}`}>
+        <section className="wp-companion-map" aria-label={showAll ? "Map of the whole trip" : `Map of day ${day}`}>
           <div className="wp-companion-map-canvas">
             <TripMap
               locations={shownLocations}
               selectedLocation={selected}
               onSelectLocation={(l) => setPicked(l.id)}
-              selectedDay={day}
+              selectedDay={showAll ? null : day}
               tripId={trip.id}
               albumPhotos={photos}
               journalEntries={journal}

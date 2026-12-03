@@ -4533,8 +4533,10 @@ function TripPlanningContent({
                                       ) : null}
 
                                       {/* Pills Row: Weather & Category / Tags + Bottom-right Edit Controls */}
-                                      <div className="flex items-center justify-between gap-1.5 flex-wrap w-full">
-                                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                                      {/* One wrapping row: the pills, then the edit and remove buttons pushed right (ml-auto). They sit
+                                          beside the last pill (Log expense) when they fit, else on their own line, still at the right. */}
+                                      <div className="flex items-center gap-1.5 flex-wrap w-full">
+                                        <div className="contents">
                                           {/* Weather pill: its icon and temperature */}
                                           {!communityView && (
                                             <ActivityWeatherTile
@@ -4702,17 +4704,6 @@ function TripPlanningContent({
                         <h2 className="font-display text-lg font-bold leading-tight">
                           {selectedLocation.name}
                         </h2>
-                        {selectedLocation.description && (
-                          <p className="text-xs text-muted mt-1.5 leading-relaxed">
-                            {selectedLocation.description}
-                          </p>
-                        )}
-                        {selectedLocation.estimatedCostUsd != null && (
-                          <p className="text-xs text-muted mt-1.5 flex items-center gap-1.5">
-                            <CostBadge visit={selectedLocation} />
-                            <span>{selectedLocation.costNote ?? "Estimated cost for one traveler"}</span>
-                          </p>
-                        )}
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
@@ -4755,13 +4746,28 @@ function TripPlanningContent({
                       </div>
                     </div>
 
+                    {selectedLocation.description && (
+                      <p className="text-xs text-muted mt-1.5 leading-relaxed">
+                        {selectedLocation.description}
+                      </p>
+                    )}
+                    {selectedLocation.estimatedCostUsd != null && (
+                      <p className="text-xs text-muted mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <CostBadge visit={selectedLocation} />
+                        <span>{selectedLocation.costNote ?? "Estimated cost for one traveler"}</span>
+                      </p>
+                    )}
+
                     {(selectedLocation.nights != null ||
                       selectedLocation.type ||
                       selectedLocation.status ||
                       selectedLocation.timeWindow ||
                       selectedLocation.startTime ||
                       selectedLocation.dayNumber != null) && (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4 pt-3 border-t border-border">
+                      <div className="mt-4 pt-3 border-t border-border">
+                      {/* Each fact keeps its own width and wraps to the next line only when it doesn't fit: all in a
+                          row when there's room, else the day and time side by side and the rest below, else stacked. */}
+                      <div className="wp-stop-facts">
                         {selectedLocation.dayNumber != null && (
                           <div>
                             <p className="text-xs text-muted">Day &amp; Date</p>
@@ -4857,6 +4863,7 @@ function TripPlanningContent({
                             </p>
                           </div>
                         )}
+                      </div>
                       </div>
                     )}
 
