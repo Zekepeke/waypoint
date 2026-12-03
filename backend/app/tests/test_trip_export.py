@@ -82,3 +82,48 @@ def test_a_docx_holds_text_xml_cant():
 def test_names_are_safe_in_any_file_system():
     assert trip_export.safe_name("Rome/Florence: a ✈ trip?") == "Rome-Florence a trip"
     assert trip_export.safe_name("...") == "trip"
+
+
+def test_photos_and_journal_download_together_in_a_folder_named_after_the_trip():
+    db = FakeDb()
+    trip = _trip(db)
+    db.store["trips/t1"]["name"] = "Lisbon: tiles & tarts"
+    client = _client(db, "friend")
+    _upload(client, "1", "Alfama", "Tram 28")
+    trip_journal.add_entry(db, trip, _user("friend"), "Day one", 1, None, is_shared=True)
+    trip_journal.add_entry(db, trip, _user("friend"), "Just mine", 1, None, is_shared=False)
+    trip_journal.add_entry(db, trip, _user("owner"), "The owner's own", 2, None, is_shared=False)
+    trip_journal.add_entry(db, trip, _user("owner"), "Shared by the owner", 2, None, is_shared=True)
+    trip_journal.save_final_entry(db, trip, _user("friend"), "So long")
+
+    res = _client(db, "friend").get("/trips/t1/memories/download")
+    assert res.status_code == 200, res.text
+    assert res.headers["content-disposition"] == 'attachment; filename="Lisbon tiles tarts.zip"'
+    archive = _zip(res.content)
+    assert archive.namelist() == [
+        "Lisbon tiles tarts/Photos/Day 01 - Alfama.jpg",
+        "Lisbon tiles tarts/Photos/captions.txt",
+        "Lisbon tiles tarts/Journal/Day 01 - by friend_name.docx",
+        "Lisbon tiles tarts/Journal/Day 01 - by friend_name (2).docx",
+        "Lisbon tiles tarts/Journal/Day 02 - by owner_name.docx",
+        "Lisbon tiles tarts/Journal/Final thoughts - by friend_name.docx",
+    ]
+    texts = [_zip(archive.read(n)).read("word/document.xml").decode() for n in archive.namelist() if n.endswith(".docx")]
+    assert any("Shared by the owner" in t for t in texts) and any("Just mine" in t for t in texts)
+    assert not any("The owner's own" in t for t in texts)  # another member's personal entry: never theirs
+
+
+def test_the_owner_gets_their_own_personal_entries_not_the_friends():
+    db = FakeDb()
+    trip = _trip(db)
+    trip_journal.add_entry(db, trip, _user("friend"), "Friend's secret", 1, None, is_shared=False)
+    trip_journal.add_entry(db, trip, _user("owner"), "Owner's secret", 1, None, is_shared=False)
+    archive = _zip(_client(db, "owner").get("/trips/t1/memories/download").content)
+    texts = [_zip(archive.read(n)).read("word/document.xml").decode() for n in archive.namelist()]
+    assert len(texts) == 1 and "Owner" in texts[0]
+
+
+def test_only_the_people_on_the_trip_download_its_memories():
+    db = FakeDb()
+    _trip(db)
+    assert _client(db, "stranger").get("/trips/t1/memories/download").status_code == 403

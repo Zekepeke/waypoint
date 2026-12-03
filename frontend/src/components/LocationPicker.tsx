@@ -67,6 +67,8 @@ function earlierResults(key: string): LocationOptionItem[] | null {
 
 export interface LocationPickerProps {
   label: string;
+  /** The label is for screen readers only (a heading over the field already says what it's for). */
+  hideLabel?: boolean;
   required?: boolean;
   value: VerifiedPlace | null;
   onChange: (place: VerifiedPlace | null) => void;
@@ -85,6 +87,7 @@ export interface LocationPickerProps {
  */
 export function LocationPicker({
   label,
+  hideLabel = false,
   required = false,
   value,
   onChange,
@@ -358,10 +361,10 @@ export function LocationPicker({
 
   return (
     <div ref={containerRef} className="relative w-full">
-      <div className="flex items-center justify-between mb-2">
+      <div className={`flex items-center justify-between ${hideLabel && !value ? "" : "mb-2"}`}>
         <label
           htmlFor={id}
-          className="block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider"
+          className={hideLabel ? "sr-only" : "block text-[11px] font-semibold text-(color:--color-text-secondary) uppercase tracking-wider"}
         >
           {label} {required && <span className="text-(color:--color-error)">*</span>}
         </label>
@@ -585,6 +588,8 @@ export function LocationPicker({
 
 export interface LocationMultiPickerProps {
   label: string;
+  /** The label is for screen readers only (a heading over the field already says what it's for). */
+  hideLabel?: boolean;
   placeholder?: string;
   places: VerifiedPlace[];
   onAddPlace: (place: VerifiedPlace) => void | Promise<void>;
@@ -599,6 +604,7 @@ export interface LocationMultiPickerProps {
 
 export function LocationMultiPicker({
   label,
+  hideLabel = false,
   placeholder = "Add a stop...",
   places,
   onAddPlace,
@@ -634,6 +640,7 @@ export function LocationMultiPicker({
         <div className="flex-1">
           <LocationPicker
             label={label}
+            hideLabel={hideLabel}
             placeholder={placeholder}
             value={selectedCandidate}
             onChange={(place) => {

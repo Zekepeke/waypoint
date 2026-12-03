@@ -7,8 +7,13 @@ import { MAX_REVIEW_CHARS } from "@/lib/travel";
 
 const STAR_WORDS = ["Poor", "Fair", "Good", "Great", "Loved it"];
 
-/** Five stars to pick from (whole stars), as radio buttons: arrow keys move between them. */
-export function StarPicker({ value, onChange, label }: { value: number; onChange: (stars: number) => void; label: string }) {
+/**
+ * Five stars to pick from (whole stars), as radio buttons: arrow keys move between them. `showWord` says what the
+ * stars mean beside them ("Great"); off where the stars must stay put (a list of them, as the trip's wrap-up has).
+ */
+export function StarPicker({ value, onChange, label, showWord = true }: {
+  value: number; onChange: (stars: number) => void; label: string; showWord?: boolean;
+}) {
   const [hover, setHover] = useState(0);
   const shown = hover || value;
   return (
@@ -26,7 +31,7 @@ export function StarPicker({ value, onChange, label }: { value: number; onChange
           ★
         </button>
       ))}
-      {shown > 0 && <span className="wp-stars-word">{STAR_WORDS[shown - 1]}</span>}
+      {showWord && shown > 0 && <span className="wp-stars-word">{STAR_WORDS[shown - 1]}</span>}
     </div>
   );
 }

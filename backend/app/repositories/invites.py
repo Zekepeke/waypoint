@@ -26,7 +26,8 @@ INVITES = "invites"
 
 _TRANSACTION_ATTEMPTS = 20
 
-AcceptOutcome = Literal["not_found", "not_yours", "not_pending", "trip_gone", "already_member", "joined", "already_accepted"]
+AcceptOutcome = Literal["not_found", "not_yours", "not_pending", "trip_gone", "trip_ended", "already_member", "joined",
+                        "already_accepted"]
 
 
 def invite_id(trip_id: str, to_uid: str) -> str:
@@ -143,6 +144,9 @@ def _accept_in_transaction(
         return "trip_gone"
 
     trip = trip_snap.to_dict() or {}
+    if trip.get("endedAt"):  # an ended trip's people are final: the invite can't be taken up any more
+        transaction.update(invite_ref, {"status": "stale", "respondedAt": now})
+        return "trip_ended"
     if uid in (trip.get("tripMembers") or {}) or uid in (trip.get("memberIds") or []):
         transaction.update(invite_ref, {"status": "accepted", "respondedAt": now})
         return "already_member"

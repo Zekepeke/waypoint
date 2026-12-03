@@ -25,9 +25,6 @@ export default function SuggestedSwapsList({
       <div className="flex items-end justify-between gap-3 pt-1">
         <div>
           <h2 className="font-display text-base font-bold">Suggested Swaps</h2>
-          <p className="text-xs text-muted">
-            Alternative stops returned by Places & Recommendation API.
-          </p>
         </div>
         {!loading && (
           <span className="text-xs text-muted shrink-0 font-medium">

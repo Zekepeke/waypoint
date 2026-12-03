@@ -16,9 +16,10 @@ from app.schemas.travel import CheckoffScope, PlaceReviewIn, PlaceReviewsOut, Tr
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from app.services import travel as service
+from app.services.trip_ended import refuse_ended_trip_edits
 from recommendation_system.api import service as recommender_service
 
-router = APIRouter(prefix="/trips", tags=["travel"])
+router = APIRouter(prefix="/trips", tags=["travel"], dependencies=[Depends(refuse_ended_trip_edits)])  # an ended trip takes no edits
 
 _ERRORS: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorResponse},

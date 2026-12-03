@@ -422,9 +422,11 @@ button.lp-pin:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .lp-album-photo { --lp-in: clamp(0, calc(var(--lp-enter) * 4 - var(--lp-i)), 1); position: relative; aspect-ratio: 1; overflow: hidden; border-radius: var(--radius-sm); background: var(--color-surface-muted); opacity: var(--lp-in); transform: scale(calc(0.85 + 0.15 * var(--lp-in))); }
 .lp-album-by { position: absolute; bottom: var(--space-2); left: var(--space-2); width: 1.5rem; height: 1.5rem; font-size: 0.625rem; }
 .lp-album-more { position: absolute; inset: 0; display: grid; place-items: center; background: var(--color-overlay); color: var(--color-on-dark); font: var(--font-weight-semibold) var(--font-size-h3)/1 var(--font-display); }
-.lp-credits { max-width: 62rem; margin: clamp(2.5rem, 5vw, 4rem) 0 0; color: var(--color-text-secondary); }
+/* The photo credits: the page's last line, under the footer and on its ground */
+.lp-credits-bar { position: relative; z-index: 26; padding: 0 0 var(--space-8); background: var(--lp-ground, var(--color-night-ground)); }
+.lp-credits { color: var(--color-on-dark-muted); }
 .lp-credits a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
-.lp-credits a:hover { color: var(--color-text-primary); }
+.lp-credits a:hover { color: var(--color-on-dark); }
 
 @media (max-width: 63.99rem) {
   .lp-crew-grid { grid-template-columns: minmax(0, 1fr); max-width: 30rem; }

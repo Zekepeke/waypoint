@@ -1531,6 +1531,26 @@ def delete_trip_album_photo(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.get(
+    "/{trip_id}/memories/download",
+    responses={200: {"content": {"application/zip": {}}}, 401: {"model": ErrorResponse},
+               403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def download_trip_memories(
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> StreamingResponse:
+    """The trip's photos and journal in one zip (streamed), in a folder named after the trip: <Trip>/Photos, every
+    photo in the album with captions.txt, and <Trip>/Journal, a .docx for each entry the caller can see (the shared
+    ones and their own personal ones). The trip's members only; still works once the trip has ended."""
+    from app.services import trip_album, trip_export
+
+    trip_album.check_member(trip, caller)
+    return StreamingResponse(trip_export.memories_zip(db, trip, caller.uid), media_type="application/zip",
+                             headers=trip_export.attachment(f"{trip_export.trip_folder(trip)}.zip"))
+
+
 # --- The trip's shared journal (services/trip_journal.py): its members only, beside the photo album ---
 
 @router.get(
@@ -1870,8 +1890,13 @@ def remove_trip_member(
     caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
-    """Remove a collaborator, or leave the trip yourself. Owners can remove anyone but an owner. Removing someone
-    who isn't a member is not an error: it just cancels their pending invite."""
+    """Remove a collaborator, or leave the trip yourself. Owners can remove anyone but an owner, while the trip is
+    being planned or is on; once it has ended its people are final (409 TRIP_ENDED), though anyone can still leave.
+    Removing someone who isn't a member is not an error: it just cancels their pending invite."""
+    if trip.ended_at is not None and user_id != caller.uid:
+        from app.errors import TripEnded
+
+        raise TripEnded("This trip has ended, so its members can't be changed. You can still leave it.")
     return trips_service.remove_trip_member(db, caller, trip, user_id)
 
 

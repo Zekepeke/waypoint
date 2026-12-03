@@ -3,6 +3,7 @@ zip with one Word document (.docx) per entry.
 
   GET /trips/{tripId}/album/download     every photo at full size, named by day and place
   GET /trips/{tripId}/journal/download   every entry the caller can see (the shared ones and their own personal ones)
+  GET /trips/{tripId}/memories/download  both, in one folder named after the trip: <Trip>/Photos and <Trip>/Journal
 
 Both still work once the trip has ended (they're reads). The album can be large (up to MAX_PHOTOS photos of up to
 900 KB), so it's streamed: each photo is read and written to the zip as it goes, never the whole album in memory.
@@ -90,31 +91,54 @@ class _Sink(io.RawIOBase):
         return data
 
 
-def album_zip(db: FirestoreClient, trip: TripOut) -> Iterator[bytes]:
-    """The album's photos at full size as a zip, a chunk at a time, by day then when taken, with captions.txt listing
-    each photo's caption, place and who added it."""
-    sink = _Sink()
+def _write_photos(zf: zipfile.ZipFile, sink: _Sink, db: FirestoreClient, trip: TripOut,
+                  folder: str = "") -> Iterator[bytes]:
+    """Every album photo at full size into `folder` of the zip (by day, then when taken), a chunk out per photo, and
+    captions.txt listing each photo's caption, place and who added it. The album is every member's to see."""
     taken: set[str] = set()
     notes: list[str] = []
+    for photo in trip_album.list_photos(db, trip.id):
+        try:
+            data, content_type = trip_album.load_image(db, trip.id, photo.id, "full")
+        except AlbumPhotoNotFound:
+            continue  # removed while the zip was being made
+        name = _unique(photo_file_name(photo, content_type), taken)
+        zf.writestr(folder + name, data)
+        details = [d for d in (
+            photo.caption,
+            photo.location.name if photo.location else None,
+            f"added by @{photo.uploaded_by_username}" if photo.uploaded_by_username else None,
+        ) if d]
+        if details:
+            notes.append(f"{name}: {' · '.join(details)}")
+        yield sink.take()
+    if notes:
+        zf.writestr(folder + "captions.txt", "\n".join(notes) + "\n", compress_type=zipfile.ZIP_DEFLATED)
+
+
+def album_zip(db: FirestoreClient, trip: TripOut) -> Iterator[bytes]:
+    """The album's photos at full size as a zip, a chunk at a time, with captions.txt."""
+    sink = _Sink()
     with zipfile.ZipFile(sink, "w", compression=zipfile.ZIP_STORED) as zf:
-        for photo in trip_album.list_photos(db, trip.id):
-            try:
-                data, content_type = trip_album.load_image(db, trip.id, photo.id, "full")
-            except AlbumPhotoNotFound:
-                continue  # removed while the zip was being made
-            name = _unique(photo_file_name(photo, content_type), taken)
-            zf.writestr(name, data)
-            details = [d for d in (
-                photo.caption,
-                photo.location.name if photo.location else None,
-                f"added by @{photo.uploaded_by_username}" if photo.uploaded_by_username else None,
-            ) if d]
-            if details:
-                notes.append(f"{name}: {' · '.join(details)}")
-            yield sink.take()
-        if notes:
-            zf.writestr("captions.txt", "\n".join(notes) + "\n", compress_type=zipfile.ZIP_DEFLATED)
+        yield from _write_photos(zf, sink, db, trip)
     yield sink.take()
+
+
+def memories_zip(db: FirestoreClient, trip: TripOut, caller_uid: str) -> Iterator[bytes]:
+    """Everything the caller can download from the trip, in one folder named after it: <Trip>/Photos (the whole
+    album, with captions.txt) and <Trip>/Journal (each entry they can see, a .docx each: the shared ones and their own
+    personal ones, never another member's). Streamed, a photo at a time."""
+    folder = trip_folder(trip)
+    sink = _Sink()
+    with zipfile.ZipFile(sink, "w", compression=zipfile.ZIP_STORED) as zf:
+        yield from _write_photos(zf, sink, db, trip, f"{folder}/Photos/")
+        _write_journal(zf, db, trip, caller_uid, f"{folder}/Journal/")
+    yield sink.take()
+
+
+def trip_folder(trip: TripOut) -> str:
+    """The trip's name as a folder (and zip) name, safe on any system."""
+    return safe_name(trip.name or "Trip", "Trip")
 
 
 # --- The journal, an entry per .docx ---
@@ -208,13 +232,19 @@ def entry_file_name(entry: JournalEntryOut) -> str:
     return f"{label}{by}.docx"
 
 
+def _write_journal(zf: zipfile.ZipFile, db: FirestoreClient, trip: TripOut, caller_uid: str, folder: str = "") -> None:
+    """The journal entries the caller can see (the shared ones and their own personal ones), a .docx each, into
+    `folder` of the zip, in the journal's order. Stored as they are: a .docx is already compressed."""
+    taken: set[str] = set()
+    for entry in trip_journal.list_entries(db, trip.id, caller_uid=caller_uid):
+        zf.writestr(folder + _unique(entry_file_name(entry), taken), entry_docx(trip, entry))
+
+
 def journal_zip(db: FirestoreClient, trip: TripOut, caller_uid: str) -> bytes:
     """The journal entries the caller can see, each as its own .docx, in one zip (in the journal's order)."""
     out = io.BytesIO()
-    taken: set[str] = set()
-    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as zf:  # a .docx is already compressed
-        for entry in trip_journal.list_entries(db, trip.id, caller_uid=caller_uid):
-            zf.writestr(_unique(entry_file_name(entry), taken), entry_docx(trip, entry))
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as zf:
+        _write_journal(zf, db, trip, caller_uid)
     return out.getvalue()
 
 

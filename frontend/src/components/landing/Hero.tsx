@@ -82,9 +82,9 @@ export default function Hero({ filters, setRegion, setStyle, setDuration, childr
         </form>
 
         <ul className="lp-trust">
-          <li>{CHECK}Real places from OpenStreetMap &amp; Wikipedia</li>
-          <li>{CHECK}City breaks and multi-stop road trips</li>
-          <li>{CHECK}Edit everything, invite your crew</li>
+          <li>{CHECK}Itineraries built around real places</li>
+          <li>{CHECK}Getaways and multi-stop road trips</li>
+          <li>{CHECK}Plan together, relive it together</li>
         </ul>
       </div>
 

@@ -2107,16 +2107,17 @@ function attachmentName(res: Response, fallback: string): string {
 
 /**
  * Download one of the trip's memories as a zip, with the member's token (a plain link can't send one): "album", every
- * photo at full size; "journal", a .docx per entry (the shared ones and the member's own).
+ * photo at full size; "journal", a .docx per entry (the shared ones and the member's own); "memories", both, in a
+ * folder named after the trip.
  */
-export async function downloadTripMemories(tripId: string, what: "album" | "journal"): Promise<void> {
+export async function downloadTripMemories(tripId: string, what: "album" | "journal" | "memories"): Promise<void> {
   const res = await fetch(apiUrl(`/trips/${encodeURIComponent(tripId)}/${what}/download`), { headers: await authHeaders() });
   if (!res.ok) throw await errorFromResponse(res);
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = attachmentName(res, what === "album" ? "Trip photos.zip" : "Trip journal.zip");
+  link.download = attachmentName(res, what === "album" ? "Trip photos.zip" : what === "journal" ? "Trip journal.zip" : "Trip.zip");
   document.body.appendChild(link);
   link.click();
   link.remove();

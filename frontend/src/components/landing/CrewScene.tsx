@@ -3,9 +3,8 @@
 import Image from "next/image";
 import { useRef, useState } from "react";
 
-import { ALL_PHOTOS, PLACES } from "@/components/landing/plannerDemo";
+import { PLACES } from "@/components/landing/plannerDemo";
 import { useScrollProgress } from "@/components/landing/useScrollProgress";
-import { premadeContent } from "@/lib/premadeTrips";
 import { tripPhotos } from "@/lib/tripPhotos";
 
 const MEMBERS = [
@@ -28,7 +27,6 @@ const ALBUM = [
   { photo: PLACES.lxfactory.photo, by: "LT" },
 ];
 
-const credits = [...premadeContent.map((c) => tripPhotos[c.slug]).filter((p) => p !== undefined), ...ALL_PHOTOS];
 
 /** Group trips, shown as the three things a crew does in a shared plan. Cards rise in as the section arrives. */
 export default function CrewScene() {
@@ -139,18 +137,6 @@ export default function CrewScene() {
           </article>
         </div>
 
-        <p className="wp-caption lp-credits">
-          Photos from Wikimedia Commons:{" "}
-          {credits.map((p, i) => (
-            <span key={p.src}>
-              <a href={p.source} target="_blank" rel="noopener noreferrer">
-                {p.credit}
-              </a>{" "}
-              ({p.license}){i < credits.length - 1 ? ", " : ". "}
-            </span>
-          ))}
-          Times, hours and forecasts in the planner above are sample values.
-        </p>
       </div>
     </section>
   );

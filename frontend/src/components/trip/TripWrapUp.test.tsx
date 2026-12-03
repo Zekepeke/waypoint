@@ -38,5 +38,7 @@ describe("wrapping up the trip", () => {
     await userEvent.click(screen.getAllByRole("radio", { name: /^4 stars/ })[0]); // the trip
     await userEvent.click(screen.getByRole("button", { name: "Rate and end trip" }));
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ places: [{ key: "belem", stars: 3 }] }));
+    // The stars stay where they are: no word beside them ("Great") to push them over as they're picked.
+    expect(screen.queryByText(/^(Poor|Fair|Good|Great|Loved it)$/)).toBeNull();
   });
 });

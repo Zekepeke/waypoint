@@ -4,8 +4,8 @@ its plan, places, dates, flights and hotels, its album and journal, personal pla
 members' ratings, reviews and favorites (frozen with the rest, so every member's Trip Wrapped is made from the same
 trip, whoever ended it and whenever they open theirs). New routes are covered without remembering to add a check.
 
-A few writes still go through, as they don't change the trip itself: deleting it, sharing it (visibility, its
-description), rating it on Browse Trips and copying it, keeping a traveler's Trip Wrapped, a member leaving, sharing where you are, and talking with the assistant (it can
+A few writes still go through, as they don't change the trip itself: deleting it, settling up who owes whom (not
+what was spent), sharing it (visibility, its description), rating it on Browse Trips and copying it, keeping a traveler's Trip Wrapped, a member leaving, sharing where you are, and talking with the assistant (it can
 still answer; its edits can't be applied)."""
 
 import re
@@ -27,6 +27,9 @@ _STILL_ALLOWED: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("PUT", re.compile(r"^/description$")),
     ("PUT", re.compile(r"^/rating$")),  # someone not on the trip rating it on Browse Trips (not its members)
     ("POST", re.compile(r"^/copy$")),
+    # Settling up who owes whom after the trip: it records a payment back, not what the trip cost.
+    ("POST", re.compile(r"^/settlements$")),
+    ("DELETE", re.compile(r"^/settlements/[^/]+$")),
     ("DELETE", re.compile(r"^/members/[^/]+$")),
     ("PUT", re.compile(r"^/location$")),
     ("PUT", re.compile(r"^/wrapped$")),  # a traveler's Trip Wrapped, kept the first time it's made after the trip

@@ -14,9 +14,10 @@ from app.schemas.trip_history import TripVersionPreviewOut, TripVersionRestoreOu
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from app.services import trip_history as history_service
+from app.services.trip_ended import refuse_ended_trip_edits
 from recommendation_system.api import service as recommender_service
 
-router = APIRouter(prefix="/trips", tags=["trip history"])
+router = APIRouter(prefix="/trips", tags=["trip history"], dependencies=[Depends(refuse_ended_trip_edits)])  # an ended trip takes no edits
 
 _ERRORS = {
     401: {"model": ErrorResponse},

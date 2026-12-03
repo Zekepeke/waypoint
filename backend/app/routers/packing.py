@@ -24,9 +24,10 @@ from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from app.services import packing as service
 from app.services.weather import WeatherService
+from app.services.trip_ended import refuse_ended_trip_edits
 from recommendation_system.config import RecommenderConfig, get_recommender_config
 
-router = APIRouter(prefix="/trips", tags=["packing"])
+router = APIRouter(prefix="/trips", tags=["packing"], dependencies=[Depends(refuse_ended_trip_edits)])  # an ended trip takes no edits
 
 _ERRORS: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorResponse},
