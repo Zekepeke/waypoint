@@ -19,6 +19,8 @@ For full detail, read the docs in `docs/` rather than relying on this summary:
 - Other external APIs (planned per the Design Document): Duffel (flights/hotels)
 - Hosting: Vercel (frontend), same FastAPI backend deployed alongside it
 
+Group budget (Sprint 3 Story 6): `app/routers/budget.py` + `app/services/{trip_costs,rooms,splits,group_budget,pay_links,receipt_scan}.py`, the `/budget?id=` page and `src/components/budget/`. Costs are per traveler (the trip budget is per person); a hotel's price is per room, split among whoever shares it. Expenses are in whole cents, split equally among who was there, by amounts, percentages or receipt items; Venmo/PayPal are plain links (no keys), and receipts are read by the same Groq image model as booking import.
+
 The backend generates itineraries with a deterministic recommendation system fed by real place data (see `backend/recommendation_system/README.md`); the LLM is intentionally kept out of core itinerary generation and used only for chat, plain-language edits, and secondary suggestions - see the "How does Waypoint generate full trip plans?" design issue in the Design Document for the reasoning.
 
 ## Repo map

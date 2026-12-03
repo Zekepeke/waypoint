@@ -53,14 +53,16 @@ class DayClock:
         pinned_meals: Optional[list[ScoredCandidate]] = None, weather: Optional[DayWeather] = None,
     ) -> None:
         self.day = day
-        self.t = ctx.wake
+        self.t = ctx.wake_on(day)  # later on a day the traveler lands
         self.location: Optional[LatLng] = None
         self.ctx = ctx
         self.meal_pool = meal_pool  # None = feasibility check / on the road: placeholder meals
         self.pinned_meals = pinned_meals or []  # must-visit restaurants/cafes: eaten at the first meal they're open for
-        # A pinned or kept restaurant in a meal's window is that meal: no second one is planned.
+        # The day's meals, without those already over when it starts (a day that starts at 3 PM has only dinner),
+        # and without one a pinned or kept restaurant in its window already is: no second one is planned.
         self.pending = [(label, w) for label, w in ctx.meal_windows()
-                        if not any(b.is_meal_in(w) for b in ctx.fixed_blocks.get(day, ()))]
+                        if w.latest >= self.t and not any(b.is_meal_in(w) for b in ctx.fixed_blocks.get(day, ()))]
+        self.first_meal = ctx.meal_windows()[0][0]  # breakfast: had first thing, when the day starts in time for it
         self.activities: list[Activity] = []
         self.has_stop = False
         self.blocks: list[FixedBlock] = list(ctx.fixed_blocks.get(day, ()))  # still ahead today, in time order
@@ -322,9 +324,10 @@ class DayClock:
         return None
 
     def start_day(self, near: Optional[LatLng]) -> None:
-        """Breakfast first, picked near where the day's activities are."""
+        """Breakfast first, picked near where the day's activities are (a day that starts after it has its next meal
+        when it's due, not first thing)."""
         self.location = near
-        if self.pending:
+        if self.pending and self.pending[0][0] == self.first_meal:
             label, window = self.pending.pop(0)
             self.eat(label, window)
 

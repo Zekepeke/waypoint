@@ -1,7 +1,7 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import type { TripWorkspace, TripWrappedBenchmark } from "@/lib/api";
+import type { AlbumPhoto, TripResponse, TripWorkspace, TripWrappedBenchmark } from "@/lib/api";
 
 import TripWrappedStory, { generateWrappedFinaleImage } from "./TripWrappedStory";
 
@@ -107,7 +107,7 @@ describe("TripWrappedStory", () => {
   };
 
   it("renders slide 0 intro and navigates through to the finale card", async () => {
-    const { container } = render(
+    render(
       <TripWrappedStory
         workspace={mockWorkspace}
         benchmark={mockBenchmark}
@@ -195,7 +195,7 @@ describe("TripWrappedStory", () => {
         endDate: "2026-07-03", // 3 days
         preferences: { budget: 500 },
       },
-    ] as any;
+    ] as unknown as TripResponse[];
 
     const { container } = render(
       <TripWrappedStory
@@ -444,6 +444,18 @@ describe("TripWrappedStory", () => {
     return { stickers, total };
   }
 
+  /** Taps forward to the slide whose sticker matches; false if the story has none. */
+  function showSlide(container: HTMLElement, sticker: RegExp): boolean {
+    const total = container.querySelectorAll(".h-1\\.5.flex-1").length;
+    const rightTap = container.querySelector(".cursor-e-resize")!;
+    for (let i = 0; i < total; i++) {
+      const el = container.querySelector(".wrapped-slide-transition .uppercase.shadow-\\[3px_3px_0px_rgba\\(0\\,0\\,0\\,0\\.85\\)\\]");
+      if (sticker.test(el?.textContent ?? "")) return true;
+      fireEvent.click(rightTap);
+    }
+    return false;
+  }
+
   it("always shows the intro and the finale, with at most 8 slides between", () => {
     const manyPhotos = Array.from({ length: 12 }, (_, i) => ({
       id: `ph${i}`, day: (i % 3) + 1, takenAt: null,
@@ -459,7 +471,7 @@ describe("TripWrappedStory", () => {
       <TripWrappedStory
         workspace={mockWorkspace}
         benchmark={mockBenchmark}
-        photos={manyPhotos as any}
+        photos={manyPhotos as unknown as AlbumPhoto[]}
         journal={journal}
         currentUserId="user-1"
       />
@@ -482,7 +494,7 @@ describe("TripWrappedStory", () => {
     expect(stickers.filter((s) => /SQUAD|TASTE ARCHITECT|GROUP'S/.test(s))).toEqual([]);
   });
 
-  it("shows how far the trip's flight flew, from its airports", () => {
+  it("shows how far the trip flew, from its airports, the flight home included", () => {
     const flying: TripWorkspace = {
       ...mockWorkspace,
       route: null,
@@ -501,9 +513,55 @@ describe("TripWrappedStory", () => {
       } as TripWorkspace["trip"],
     };
     const { container } = render(<TripWrappedStory workspace={flying} benchmark={mockBenchmark} />);
-    const { stickers } = walk(container);
-    expect(stickers.some((s) => s.includes("AIR MILES"))).toBe(true);
-    expect(screen.getAllByText(/5,4\d\d km/).length).toBeGreaterThan(0); // JFK to Lisbon is about 5,4xx km
+    expect(showSlide(container, /AIR MILES/)).toBe(true);
+    // JFK to Lisbon is about 5,4xx km; a destination trip flies home too, so about 10,8xx km in all.
+    expect(screen.getAllByText(/10,8\d\d/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/flown there and back/).length).toBeGreaterThan(0);
+    expect(screen.getByText("LIS → JFK", { exact: false })).toBeDefined();
+  });
+
+  it("shows the drive, day by day, a round trip's way home included", () => {
+    const driving: TripWorkspace = {
+      ...mockWorkspace,
+      route: { ...(mockWorkspace.route as NonNullable<TripWorkspace["route"]>), distanceMeters: 1_250_000 },
+      trip: { ...mockWorkspace.trip, tripType: "road_trip", isRoundTrip: true, flightRoute: null },
+      plan: {
+        ...mockWorkspace.plan,
+        days: [
+          { date: "2026-06-01", dayIndex: 0, kind: "transit", stopName: "Chicago → St. Louis", driveMinutes: 300,
+            routeFromKm: 0, routeToKm: 480, activities: [] },
+          { date: "2026-06-02", dayIndex: 1, kind: "stay", stopName: "St. Louis", activities: [] },
+          { date: "2026-06-03", dayIndex: 2, kind: "transit", stopName: "St. Louis → Chicago", driveMinutes: 300,
+            routeFromKm: 480, routeToKm: 1250, activities: [] },
+        ],
+      },
+    };
+    const { container } = render(<TripWrappedStory workspace={driving} benchmark={mockBenchmark} />);
+    expect(showSlide(container, /HIGHWAY ODOMETER/)).toBe(true);
+    expect(screen.getAllByText(/1,250/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/there and back/)).toBeDefined();
+    expect(screen.getByText(/Day 1 · Chicago → St. Louis/)).toBeDefined();
+    expect(screen.getByText("770 km")).toBeDefined(); // day 3, the way home
+  });
+
+  it("shows the plan's estimate beside what was really spent, from the costs the group logged", () => {
+    const spending = { groupCents: 396_000, myShareCents: 132_000, expenses: 14, travelers: 3 };
+    const { container } = render(
+      <TripWrappedStory workspace={mockWorkspace} benchmark={mockBenchmark} spending={spending} currentUserId="user-1" />
+    );
+    expect(showSlide(container, /ESTIMATED VS\. REAL COST/)).toBe(true);
+    expect(screen.getAllByText("$1,320").length).toBeGreaterThan(0); // the headline: their share of what was spent
+    expect(screen.getByText("Estimated")).toBeDefined();
+    expect(screen.getAllByText("$1,500").length).toBe(2); // the plan's estimate, per traveler, and their budget
+    expect(screen.getByText("$180 under the estimate")).toBeDefined();
+    expect(screen.getByText("$3,960")).toBeDefined(); // the group's total
+    expect(screen.getByText("3 travelers")).toBeDefined();
+  });
+
+  it("shows only the estimate when no costs were logged", () => {
+    const { container } = render(<TripWrappedStory workspace={mockWorkspace} benchmark={mockBenchmark} />);
+    expect(showSlide(container, /ESTIMATED ITINERARY COST/)).toBe(true);
+    expect(screen.queryByText("Actually spent")).toBeNull();
   });
 
   it("generateWrappedFinaleImage executes draw commands and returns a blob or null without errors", async () => {
@@ -529,8 +587,8 @@ describe("TripWrappedStory", () => {
 
     const origGetContext = HTMLCanvasElement.prototype.getContext;
     const origToBlob = HTMLCanvasElement.prototype.toBlob;
-    HTMLCanvasElement.prototype.getContext = vi.fn().mockReturnValue(mockCtx) as any;
-    HTMLCanvasElement.prototype.toBlob = vi.fn((cb) => cb(new Blob(["test"], { type: "image/png" }))) as any;
+    HTMLCanvasElement.prototype.getContext = vi.fn().mockReturnValue(mockCtx) as unknown as typeof origGetContext;
+    HTMLCanvasElement.prototype.toBlob = vi.fn((cb: BlobCallback) => cb(new Blob(["test"], { type: "image/png" }))) as unknown as typeof origToBlob;
 
     try {
       const blob = await generateWrappedFinaleImage({
@@ -575,5 +633,80 @@ describe("TripWrappedStory", () => {
       HTMLCanvasElement.prototype.getContext = origGetContext;
       HTMLCanvasElement.prototype.toBlob = origToBlob;
     }
+  });
+
+  it("puts what was spent on the share image, beside the estimate", async () => {
+    const texts: string[] = [];
+    const mockCtx = {
+      beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), arcTo: vi.fn(), arc: vi.fn(), closePath: vi.fn(),
+      fill: vi.fn(), stroke: vi.fn(), fillRect: vi.fn(), save: vi.fn(), restore: vi.fn(), drawImage: vi.fn(),
+      roundRect: vi.fn(), fillText: vi.fn((t: string) => { texts.push(t); }),
+      measureText: vi.fn().mockReturnValue({ width: 120 }),
+      createLinearGradient: vi.fn().mockReturnValue({ addColorStop: vi.fn() }),
+      createRadialGradient: vi.fn().mockReturnValue({ addColorStop: vi.fn() }),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.getContext = vi.fn().mockReturnValue(mockCtx) as unknown as typeof origGetContext;
+    HTMLCanvasElement.prototype.toBlob = vi.fn((cb: BlobCallback) => cb(new Blob(["x"], { type: "image/png" }))) as unknown as typeof origToBlob;
+    const top = ["A", "B", "C", "D", "E"].map((name) => ({ name, stars: 4, count: 2, isReviewed: true }));
+    try {
+      await generateWrappedFinaleImage({
+        tripName: "Lisbon", destinationSummary: "Lisbon", travelerPersona: { title: "T", emoji: "x", tagline: "" },
+        daysCount: 3, totalStops: 7, completedCount: 7, distanceKm: null, photosCount: 5, superlatives: [],
+        topRatedLocations: top, backgroundPhotoUrls: [],
+        spending: { estimatedUsd: 1500, spentUsd: 1320, groupUsd: 3960, travelers: 3 },
+      });
+      expect(texts).toEqual(expect.arrayContaining([
+        "💸 WHAT THE TRIP COST", "YOU SPENT", "$1,320", "ESTIMATED", "$1,500", "GROUP TOTAL · 3", "$3,960",
+        "$180 under the estimate",
+      ]));
+      expect(texts).not.toContain("E"); // a place fewer in the top rated, so the card still fits
+      texts.length = 0;
+      await generateWrappedFinaleImage({
+        tripName: "Lisbon", destinationSummary: "Lisbon", travelerPersona: { title: "T", emoji: "x", tagline: "" },
+        daysCount: 3, totalStops: 7, completedCount: 7, distanceKm: null, photosCount: 5, superlatives: [],
+        topRatedLocations: top, backgroundPhotoUrls: [],
+      });
+      expect(texts).not.toContain("💸 WHAT THE TRIP COST");
+      expect(texts).toContain("E");
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      HTMLCanvasElement.prototype.toBlob = origToBlob;
+    }
+  });
+
+  it("shows the spending on the finale card too", () => {
+    const spending = { groupCents: 396_000, myShareCents: 132_000, expenses: 14, travelers: 3 };
+    const { container } = render(
+      <TripWrappedStory workspace={mockWorkspace} benchmark={mockBenchmark} spending={spending} currentUserId="user-1" />
+    );
+    walk(container); // to the finale, the last slide
+    expect(screen.getByText("Waypoint • Official Wrapped Card")).toBeDefined();
+    expect(screen.getByText("💸 What the trip cost")).toBeDefined();
+    expect(screen.getByText("You spent")).toBeDefined();
+  });
+
+  it("shows the activity most of the group picked as their favorite", () => {
+    const review = (uid: string, username: string, key: string, name: string) => ({
+      uid, username, stars: 5, text: "", favoriteKey: key, favoriteName: name, favoriteDay: 2, createdAt: "", updatedAt: "",
+    });
+    const tripReviews = {
+      reviews: [review("user-1", "dylan", "p2", "Jerónimos Monastery"), review("user-2", "ana", "p1", "Belém Tower"),
+                review("user-3", "sam", "p1", "Belém Tower")],
+      mine: review("user-1", "dylan", "p2", "Jerónimos Monastery"),
+      average: 5, count: 3,
+      favorites: {
+        p1: { name: "Belém Tower", day: 2, count: 2, uids: ["user-2", "user-3"] },
+        p2: { name: "Jerónimos Monastery", day: 2, count: 1, uids: ["user-1"] },
+      },
+    };
+    const { container } = render(
+      <TripWrappedStory workspace={mockWorkspace} benchmark={mockBenchmark} tripReviews={tripReviews} currentUserId="user-1" />
+    );
+    expect(showSlide(container, /FAN FAVORITE/)).toBe(true);
+    expect(screen.getByText("2 of you picked it as the best of the trip")).toBeDefined();
+    expect(screen.getByText("@ana, @sam")).toBeDefined();
+    expect(screen.getByText("Jerónimos Monastery")).toBeDefined(); // their own, different pick
   });
 });

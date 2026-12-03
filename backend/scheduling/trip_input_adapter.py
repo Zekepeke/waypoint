@@ -9,11 +9,13 @@ lowercase style tokens, and detourKm required by GenerateRequest.
 from __future__ import annotations
 
 import json
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Optional, Union
 
 from recommendation_system.config import get_recommender_config
 from recommendation_system.schemas import GenerateRequest, MustVisitInput, StopInput, TripPreferences, TripType
+from recommendation_system.schemas.request import FlightTimes, LegFlightTime
 
 # UI trip styles mapped to the recommendation engine's lowercase style tokens in defaults.yaml.
 STYLE_UI_TO_ENGINE: dict[str, str] = {
@@ -311,6 +313,62 @@ def extract_stops_as_dict_array(trip_data: Union[dict[str, Any], str, Path]) -> 
     return [{"placeId": s.place_id, "name": s.name} for s in stop_inputs]
 
 
+def _landing(flight: Any) -> Optional[datetime]:
+    """When a flight (a stored FlightRouteResult, as a dict) lands at its destination, in local time there: its last
+    segment's arrival, as the airline gives it (any offset dropped, the clock time kept). None without times."""
+    if not isinstance(flight, dict):
+        return None
+    segments = flight.get("segments") or []
+    last = segments[-1] if segments and isinstance(segments[-1], dict) else None
+    raw = (last or {}).get("arrivingAt") or (last or {}).get("arriving_at")
+    if not raw or not isinstance(raw, str):
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def _as_date(value: Any) -> Optional[date]:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10]) if value else None
+    except ValueError:
+        return None
+
+
+def flight_times_from(
+    flight_route: Any, side_trip_flights: Any, start: Any, end: Any,
+) -> Optional[FlightTimes]:
+    """When the trip's flights land, for the plan to start after them (scheduling/flights.py): the flight the trip
+    shows to the main destination, and each side trip's flight. Only landings within the trip's dates count. None
+    when there are no times at all (no flight found, or one stored without them)."""
+    first, last = _as_date(start), _as_date(end)
+    if first is None or last is None:
+        return None
+
+    def within(when: Optional[datetime]) -> Optional[datetime]:
+        return when if when is not None and first <= when.date() <= last else None
+
+    arrive_at = None
+    if isinstance(flight_route, dict) and (flight_route.get("hasFlight") or flight_route.get("has_flight")):
+        arrive_at = within(_landing(flight_route.get("flight")))
+    legs: list[LegFlightTime] = []
+    if isinstance(side_trip_flights, dict) and (side_trip_flights.get("mode") or "flight") == "flight":
+        for leg in side_trip_flights.get("legs") or []:
+            if not isinstance(leg, dict):
+                continue
+            landed = within(_landing(leg.get("flight")))
+            if landed is not None:
+                legs.append(LegFlightTime(index=int(leg.get("index") or 0), arrive_at=landed))
+    if arrive_at is None and not legs:
+        return None
+    return FlightTimes(arrive_at=arrive_at, legs=legs)
+
+
 def trip_json_to_generate_request(trip_data: Union[dict[str, Any], str, Path]) -> GenerateRequest:
     """Converts a trip creation JSON payload or storage document into a validated GenerateRequest.
 
@@ -421,6 +479,9 @@ def trip_json_to_generate_request(trip_data: Union[dict[str, Any], str, Path]) -
         suggest_transport=suggest_transport,
         departure=extract_departure({**data, "tripType": trip_type}),
         real_flight_cost_usd=real_flight_cost_usd,
+        flight_times=(flight_times_from(flight_route, data.get("sideTripFlights") or data.get("side_trip_flights"),
+                                        start_date, end_date)
+                      if trip_type == "destination" and suggest_transport else None),
     )
 
 

@@ -34,6 +34,12 @@ export interface UserPreferences {
 }
 
 /** The app profile from the class diagram. Separate from the Firebase Auth user. */
+/** Where trip members can pay this traveler back (Venmo username, PayPal.me name); shown only to co-members. */
+export interface PaymentHandles {
+  venmo?: string | null;
+  paypal?: string | null;
+}
+
 export interface User {
   userId: string;
   username: string;
@@ -41,6 +47,7 @@ export interface User {
   profilePictureUrl: string | null;
   authProvider: AuthProvider;
   preferences?: UserPreferences;
+  paymentHandles?: PaymentHandles;
 }
 
 /** Wire shape of the backend's UserOut. */
@@ -52,6 +59,7 @@ interface UserResponse {
   photoUrl: string | null;
   createdAt: string;
   preferences?: UserPreferences;
+  paymentHandles?: PaymentHandles;
 }
 
 function toUser(res: UserResponse): User {
@@ -62,6 +70,7 @@ function toUser(res: UserResponse): User {
     profilePictureUrl: res.photoUrl,
     authProvider: res.authProvider,
     preferences: res.preferences,
+    paymentHandles: res.paymentHandles,
   };
 }
 
@@ -308,6 +317,7 @@ export async function isUsernameAvailable(username: string): Promise<boolean> {
 export interface UserUpdatePayload {
   username?: string;
   preferences?: UserPreferences;
+  paymentHandles?: PaymentHandles;
 }
 
 export async function updateProfile(payload: UserUpdatePayload): Promise<User> {
@@ -1632,6 +1642,8 @@ export interface TransportCost {
   note: string;
   /** Of usd, the share for reaching a destination trip's extra destinations (absent on older plans). */
   sideTripsUsd?: number;
+  /** The side trips' distance estimate, when real fares replaced some of it. */
+  sideTripsEstimateUsd?: number | null;
 }
 
 export interface DayCost {
@@ -1643,6 +1655,7 @@ export interface DayCost {
 }
 
 /** What the trip costs one traveler (USD), against their budget. Estimates; hotels aren't included yet. */
+/** Every figure is per traveler, their share of a room included: the budget is per traveler. */
 export interface BudgetSummary {
   budgetUsd?: number | null;
   status: "within" | "over" | "no_budget";
@@ -1657,11 +1670,20 @@ export interface BudgetSummary {
   /** The plan was changed (cheaper places preferred) to fit the budget. */
   fitted: boolean;
   days: DayCost[];
+  /** Each traveler's share of the places to stay, in totalUsd (absent on plans priced before lodging counted). */
+  lodgingUsd?: number | null;
+  /** Every room for the whole trip, and one room for it. */
+  lodgingGroupUsd?: number | null;
+  lodgingRoomUsd?: number | null;
+  /** lodgingUsd is the trip's own hotel prices, not the estimate. */
   lodgingIncluded: boolean;
+  /** Who's going and how many rooms they share (a hotel's price is for one room). */
+  travelers?: number;
+  rooms?: number;
   message: string;
   /** Getting there priced as if the trip suggested travel, for one that doesn't (absent when it does). */
   transportEstimate?: TransportCost | null;
-  /** A night's mid-range lodging where the trip goes, and that times the plan's nights. */
+  /** A night in a mid-range room where the trip goes, and each traveler's share of it over the plan's nights. */
   lodgingPerNightUsd?: number | null;
   lodgingEstimateUsd?: number | null;
 }
@@ -2015,9 +2037,12 @@ export interface JournalEntry {
   day: number | null;
   location: AlbumLocation | null;
   isShared?: boolean;
+  /** A member's final entry about the whole trip, written as they wrap it up (one each; no day or place). */
+  isFinal?: boolean;
   createdBy: string;
   createdByUsername: string | null;
   createdAt: string;
+  updatedAt?: string | null;
 }
 
 export function getTripJournal(tripId: string): Promise<{ entries: JournalEntry[] }> {
@@ -2029,6 +2054,13 @@ export function addJournalEntry(
   entry: { text: string; day: number | null; location: AlbumLocation | null; isShared?: boolean },
 ): Promise<JournalEntry> {
   return request(`/trips/${encodeURIComponent(tripId)}/journal`, { method: "POST", body: JSON.stringify(entry) });
+}
+
+/** Write or rewrite the member's final journal entry about the trip (one each). Refused once the trip has ended. */
+export function saveFinalJournalEntry(tripId: string, text: string, isShared = true): Promise<JournalEntry> {
+  return request(`/trips/${encodeURIComponent(tripId)}/journal/final`, {
+    method: "PUT", body: JSON.stringify({ text, isShared }),
+  });
 }
 
 export function deleteJournalEntry(tripId: string, entryId: string): Promise<void> {
@@ -2065,6 +2097,30 @@ export async function fetchAlbumImage(tripId: string, photoId: string, size: "th
   );
   if (!res.ok) throw await errorFromResponse(res);
   return res.blob();
+}
+
+/** The file name a download's Content-Disposition gives, else `fallback`. */
+function attachmentName(res: Response, fallback: string): string {
+  const match = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "");
+  return match?.[1] ?? fallback;
+}
+
+/**
+ * Download one of the trip's memories as a zip, with the member's token (a plain link can't send one): "album", every
+ * photo at full size; "journal", a .docx per entry (the shared ones and the member's own).
+ */
+export async function downloadTripMemories(tripId: string, what: "album" | "journal"): Promise<void> {
+  const res = await fetch(apiUrl(`/trips/${encodeURIComponent(tripId)}/${what}/download`), { headers: await authHeaders() });
+  if (!res.ok) throw await errorFromResponse(res);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = attachmentName(res, what === "album" ? "Trip photos.zip" : "Trip journal.zip");
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function getTripPreview(tripId: string, signedIn = false): Promise<TripPreview> {
@@ -2122,6 +2178,25 @@ export function getTripBenchmark(tripId: string, token?: string): Promise<TripWr
     { method: "GET" },
     token,
   );
+}
+
+/** A traveler's kept Trip Wrapped (backend services/trip_wrapped.py): what it was made from, saved the first time
+ * it's opened after the trip; `snapshot` is null until then. The page owns the snapshot's shape. */
+export interface KeptWrapped<T> {
+  snapshot: T | null;
+  generatedAt: string | null;
+}
+
+export function getTripWrapped<T>(tripId: string): Promise<KeptWrapped<T>> {
+  return request<KeptWrapped<T>>(`/trips/${encodeURIComponent(tripId)}/wrapped`, { method: "GET" });
+}
+
+/** Keep this Wrapped; if one was kept already (another tab, another device), that one is returned instead. */
+export function saveTripWrapped<T>(tripId: string, snapshot: T): Promise<KeptWrapped<T>> {
+  return request<KeptWrapped<T>>(`/trips/${encodeURIComponent(tripId)}/wrapped`, {
+    method: "PUT",
+    body: JSON.stringify({ snapshot }),
+  });
 }
 
 export interface RoadTripRouteValidationPayload {
@@ -2200,6 +2275,8 @@ export interface FlightRouteResult {
   durationText: string;
   stops: number;
   segments: FlightSegment[];
+  /** The flight home, when it was searched as a round trip: its own segments and times (empty when not kept). */
+  returnSegments?: FlightSegment[];
   waypoints: Array<{ lat: number; lng: number }>;
   bookingUrl?: string | null;
   isLive: boolean;

@@ -23,6 +23,7 @@ from itertools import zip_longest
 from typing import Any, Optional
 
 from app.errors import PlanEditInvalid
+from recommendation_system.budget.lodging import LiveCosts
 from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import LatLng
 from recommendation_system.geo.distance import haversine_km
@@ -78,9 +79,9 @@ def _point(item: Recommendation | Activity) -> Optional[LatLng]:
 class _Search:
     def __init__(self, before: Sequence[Day], stored: Sequence[Recommendation], places: Sequence[Recommendation],
                  booked: set[str], config: RecommenderConfig, latest: Optional[dict[str, Any]],
-                 forecasts: Mapping[date, DayWeather], fixed_usd: float = 0.0) -> None:
+                 forecasts: Mapping[date, DayWeather], live: Optional[LiveCosts] = None) -> None:
         self.before, self.stored, self.places, self.booked = list(before), list(stored), places, booked
-        self.config, self.latest, self.forecasts, self.fixed_usd = config, latest, forecasts, fixed_usd
+        self.config, self.latest, self.forecasts, self.live = config, latest, forecasts, live
         self.meal_categories = set(config.meals.categories)
 
     def settle(self, plan: Plan) -> Optional[list[Day]]:
@@ -94,8 +95,7 @@ class _Search:
         return edited
 
     def conflicts(self, days: Sequence[Day]) -> list[Conflict]:
-        return check_change_set(self.before, days, latest=self.latest, forecasts=self.forecasts,
-                                fixed_usd=self.fixed_usd)
+        return check_change_set(self.before, days, latest=self.latest, forecasts=self.forecasts, live=self.live)
 
     # ---- fixes ----
 
@@ -280,14 +280,14 @@ def find_alternatives(
     config: RecommenderConfig,
     latest: Optional[dict[str, Any]] = None,
     forecasts: Optional[Mapping[date, DayWeather]] = None,
-    fixed_usd: float = 0.0,
+    live: Optional[LiveCosts] = None,
 ) -> list[Alternative]:
     """Up to MAX_ALTERNATIVES versions of `proposed` (an edit of `before`, with `conflicts`) without a blocking
     conflict. `stored`: every place the plan may hold (with any the change books); `places`: those that may be
     swapped in; `booked`: visits at a fixed time, never moved."""
     if not _blocking(conflicts):
         return []
-    search = _Search(before, stored, places, booked, config, latest, forecasts or {}, fixed_usd)
+    search = _Search(before, stored, places, booked, config, latest, forecasts or {}, live)
     found: list[Alternative] = []
     search.search(proposed, conflicts, (), found, set(), set())
     return found

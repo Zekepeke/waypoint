@@ -25,6 +25,7 @@ import hashlib
 import json
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
+from datetime import timedelta
 from typing import Literal, Optional
 
 from pydantic import ConfigDict, Field
@@ -34,6 +35,7 @@ from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import Bubble, LatLng, ResolvedStop, ScoredCandidate
 from recommendation_system.engine import give_usual_hours
 from recommendation_system.scheduling.context import PlanContext
+from recommendation_system.scheduling.flights import arrivals
 from recommendation_system.scheduling.pinned import FixedBlock, minutes
 from recommendation_system.scheduling.stay import plan_stay
 from recommendation_system.scheduling.weather_rules import is_outdoor
@@ -138,6 +140,9 @@ def regenerate_stay_day(
         if constraints.pace == "relaxed":
             ctx = replace(ctx, activities_per_day=config.pace["relaxed"].activities_per_day)
         ctx.fixed_blocks = {day.date: sorted(blocks, key=lambda b: (b.start, b.end))} if blocks else {}
+        # The day the traveler lands starts when the whole trip's plan started it (scheduling/flights.py).
+        trip_dates = [request.start_date + timedelta(days=i) for i in range(request.day_count)]
+        ctx.day_starts = {d: m for d, m in arrivals(request, trip_dates, config).starts.items() if d == day.date}
         ctx.weather_by_stop = {stop.index: {day.date: weather}} if weather is not None else {}
         ctx.used_meals = {a.place_id for d in other_days for a in d.activities if a.is_meal and a.place_id}
         return ctx
@@ -171,7 +176,7 @@ def regenerate_stay_day(
             stop_bubbles = [b for b in stop_bubbles if b.index in section]
         planned = plan_stay([day.date], stop, stop_bubbles, activities, meals, ctx, day.day_index)[0]
         placed = sum(1 for a in planned.activities if a.source == "planner" and not a.is_meal and a.place_id)
-        return planned, placed, scored, ctx.activities_per_day
+        return planned, placed, scored, ctx.activities_on(day.date)  # fewer on the day the traveler lands
 
     # Widen step by step until the day has as many places as its pace allows: its own section, the whole stop, then the
     # whole stop with the day's current stops allowed back (still never another day's, nor what's avoided). The first

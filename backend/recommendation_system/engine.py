@@ -15,7 +15,8 @@ from recommendation_system.places import PlacesClient
 from recommendation_system.places.opening_hours import parse_opening_hours
 from recommendation_system.scheduling import PlanContext, plan_road_trip, plan_stay
 from recommendation_system.scheduling.pinned import FixedBlock, blocks_by_day, is_venue, skipped_meal_warnings
-from recommendation_system.scheduling.hub_trip import departure_day, plan_hub_trip
+from recommendation_system.scheduling.flights import arrivals, transit_title
+from recommendation_system.scheduling.hub_trip import departure_day, plan_hub_trip, transit_days
 from recommendation_system.schemas import (
     BudgetSummary,
     Counts,
@@ -157,26 +158,31 @@ def plan(
     # What the trip leaves out (travel or hotel suggestions off), estimated so its cost still counts them.
     estimated_transport = budget.transport_estimate(request, pool, departure, config)
     per_night = budget.lodging_per_night(pool, config)
+    # Each traveler's share of a room, the same in every attempt: fitting counts it but can't change it, so a trip
+    # whose hotel takes much of the budget spends less on paid stops.
+    lodging = budget.lodging_for(per_night, max(0, (request.end_date - request.start_date).days), request.travelers,
+                                 request.rooms, request.real_room_stay_usd, request.unpriced_nights)
 
     def finished(result: GenerationResult) -> GenerationResult:
         result.budget = budget.with_estimates(result.budget, estimated_transport, per_night, result.days)
         return result
 
     weather_by_stop = weather_by_stop or {}
-    result = _plan_once(request, pool, config, now, transport, transit, 0.0, excluded_areas or [], pinned,
+    result = _plan_once(request, pool, config, now, transport, transit, 0.0, excluded_areas or [], pinned, lodging,
                         weather_by_stop)
     if limit is None or result.budget is None or result.budget.total_usd <= limit:
         return finished(result)
     cheapest = result.budget.total_usd
     for strength in config.budget.fit_strengths:
         attempt = _plan_once(request, pool, config, now, transport, transit, strength, excluded_areas or [], pinned,
-                             weather_by_stop)
+                             lodging, weather_by_stop)
         if attempt.budget is None:
             continue
         if attempt.budget.total_usd <= limit:
             return finished(attempt)
         cheapest = min(cheapest, attempt.budget.total_usd)
-    result.budget = budget.summarize(result.days, transport, limit, transit, cheapest_plan_usd=cheapest)
+    result.budget = budget.summarize(result.days, transport, limit, transit, cheapest_plan_usd=cheapest,
+                                     lodging=lodging, travelers=request.travelers, rooms=request.rooms)
     return finished(result)
 
 
@@ -241,7 +247,7 @@ def _is_candidate_style_excluded(
 def _plan_once(
     request: GenerateRequest, pool: SearchPool, config: RecommenderConfig, now: datetime,
     transport: TransportCost, transit: float, strength: float, excluded_areas: list[search.ExcludedArea],
-    pinned: Sequence[FixedBlock] = (),
+    pinned: Sequence[FixedBlock] = (), lodging: Optional[budget.Lodging] = None,
     weather_by_stop: Optional[WeatherByStop] = None,
 ) -> GenerationResult:
     ctx = PlanContext.for_request(request, config)
@@ -319,6 +325,10 @@ def _plan_once(
     segments = _Segments(scored, ctx)
 
     dates = [request.start_date + timedelta(days=i) for i in range(request.day_count)]
+    # Nothing planned before the traveler lands: days still in the air, and a late start on the day they land
+    # (scheduling/flights.py). None of either without flight times.
+    landed = arrivals(request, dates, config)
+    ctx.day_starts, ctx.in_transit = landed.starts, landed.in_transit
 
     if request.trip_type == "destination":
         num_stops = len(pool.stops)
@@ -332,9 +342,11 @@ def _plan_once(
             # The days at the destination, then a last day that is only the way home (a day trip has just its day).
             stay_dates = dates[:-1] if len(dates) > 1 else dates
             stop_days = {0: len(stay_dates)}
-            days = plan_stay(
-                stay_dates, pool.stops[0], pool.bubbles, segments.activities("stop:0"),
-                segments.meals("stop:0"), ctx, 0
+            # The days spent getting there first, then the days at the destination from the day the traveler lands.
+            days = transit_days(stay_dates, ctx, 0, 0, transit_title(home, pool.stops[0].name))
+            days += plan_stay(
+                [d for d in stay_dates if d not in ctx.in_transit], pool.stops[0], pool.bubbles,
+                segments.activities("stop:0"), segments.meals("stop:0"), ctx, len(days)
             )
             if len(dates) > 1:
                 days.append(departure_day(dates[-1], len(days), pool.stops[0].name, home))
@@ -385,7 +397,8 @@ def _plan_once(
         cost = costs[sc.place.id]
         rec.estimated_cost_usd, rec.cost_note = cost.usd, cost.note
         recommendations.append(rec)
-    summary = budget.summarize(days, transport, request.preferences.budget_usd, transit, fitted=strength > 0)
+    summary = budget.summarize(days, transport, request.preferences.budget_usd, transit, fitted=strength > 0,
+                               lodging=lodging, travelers=request.travelers, rooms=request.rooms)
     return GenerationResult(stops=stops, legs=legs, days=days, recommendations=recommendations,
                             counts=counts, places_requests=pool.places_requests, pool=pool, warnings=warnings,
                             budget=summary, transit_per_day=transit, must_visit_results=must_visit_results)

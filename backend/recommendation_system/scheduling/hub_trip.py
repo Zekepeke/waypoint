@@ -23,6 +23,7 @@ from typing import Optional
 from app.errors import TripTooShort
 from recommendation_system.domain import ResolvedStop, ScoredCandidate, SearchPool, driving_days
 from recommendation_system.scheduling.context import PlanContext
+from recommendation_system.scheduling.flights import transit_title
 from recommendation_system.scheduling.road_trip import _share_out
 from recommendation_system.scheduling.stay import plan_stay
 from recommendation_system.schemas import Day, LegOut
@@ -80,6 +81,13 @@ def hub_blocks(total_days: int, extras: int, travel_days: list[int]) -> list[Blo
     return blocks
 
 
+def transit_days(dates: list[date], ctx: PlanContext, day_index_start: int, stop_index: int, title: str) -> list[Day]:
+    """The days among `dates` spent getting there (ctx.in_transit: still in the air, or landing too late), in order:
+    no activities, and no drive (the flight is the trip's, shown with its times)."""
+    return [Day(date=d, day_index=day_index_start + i, kind="transit", stop_index=stop_index, stop_name=title)
+            for i, d in enumerate(d for d in dates if d in ctx.in_transit)]
+
+
 def departure_day(when: date, day_index: int, hub: str, home: Optional[str], coming_from: Optional[str] = None) -> Day:
     """A destination trip's last day: the way home and nothing else, named by it ("Paris → Barcelona → Chicago":
     back from the last extra destination to the hub, then home). The flights themselves are the trip's (the planning
@@ -101,6 +109,7 @@ def plan_hub_trip(
     days: list[Day] = []
     stop_days: dict[int, int] = {i: 0 for i in range(len(pool.stops))}
     cursor = 0
+    came_from: Optional[str] = home  # where the traveler was before the stay being planned
     for block in blocks:
         span = dates[cursor:cursor + block.days]
         cursor += block.days
@@ -119,6 +128,12 @@ def plan_hub_trip(
         stop = pool.stops[block.stop]
         name = f"stop:{block.stop}"
         todo = [sc for sc in activities(name) if sc.status != "scheduled"]  # the hub's second visit gets what's left
+        # A stay's first days can be spent getting there (scheduling/flights.py: still in the air from home, or a
+        # side trip's flight landing too late): those go first, with no plans.
+        days += transit_days(span, ctx, len(days), block.stop,
+                             transit_title(home if not days else came_from, stop.name))
+        came_from = stop.name
+        span = [d for d in span if d not in ctx.in_transit]
         days += plan_stay(span, stop, [b for b in pool.bubbles if b.stop_index == block.stop], todo,
                           [m for m in meals(name) if m.status != "scheduled"], ctx, len(days))
         stop_days[block.stop] += block.days

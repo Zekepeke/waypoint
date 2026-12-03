@@ -230,22 +230,24 @@ def test_an_alternatives_label_leaves_out_steps_about_a_place_a_later_step_took_
     _no_blocking(ctx)
 
 
-def test_the_budget_counts_the_trips_hotel_as_the_trip_pages_tracker_does() -> None:
+def test_the_budget_counts_each_travelers_share_of_the_trips_hotel_as_the_trip_page_does() -> None:
     # Seen live (2026-11-04): the trip page's tracker read $1,005 of $440 (plan and hotel), while the warning said the
-    # change took the plan to $459. With the hotel ($480 for the stay) both say the same.
+    # change took the plan to $459. The budget is per traveler: the hotel ($480 for the stay, one room) is shared by
+    # the trip's two members, $240 each, and both the page and the warning count that (Story S3-6).
     sight = fx._rec("p_sainte", "Sainte-Chapelle", "landmark", (48.8554, 2.3450), 11,
                     opening_hours="Mo-Su 09:00-19:00", score=4.7, estimated_cost_usd=25.0)
     places = [p for p in _places() if p.place_id != "p_sainte"] + [sight]
     trip = fx.trip_with_hotel()
-    snap = build_snapshot(trip, fx.days(), _with_budget(650))  # $149 plan + $480 hotel = $629 of $650
+    assert len(trip.trip_members) == 2
+    snap = build_snapshot(trip, fx.days(), _with_budget(400))  # $149 plan + $240 room share = $389 of $400
     ctx = ToolContext(trip_id="trip-1", trip=trip, user_id="owner-1", db=MagicMock(), snapshot=snap,
                       today=date(2026, 10, 30), preloaded_places=places)
     _propose(ctx, {"op": "add", "new_place": "Sainte-Chapelle", "day": 3, "start": "13:00"})
     [budget] = [c for c in ctx.change_draft.conflicts if c.kind == "budget"]
-    assert budget.message == ("This puts the trip's estimated cost, with the hotel, at $654, $4 over the $650 budget "
-                              "(it was $629).")
+    assert budget.message == ("This puts the trip's estimated cost per traveler, their room included, at $414, $14 "
+                              "over the $400 budget (it was $389).")
     # The same change on the trip without a hotel is well within it.
-    ctx = _ctx(places, _with_budget(650))
+    ctx = _ctx(places, _with_budget(400))
     _propose(ctx, {"op": "add", "new_place": "Sainte-Chapelle", "day": 3, "start": "13:00"})
     assert "budget" not in _kinds(ctx)
 

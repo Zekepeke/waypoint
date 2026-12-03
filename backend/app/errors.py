@@ -327,6 +327,9 @@ class TripNotFinished(DomainError): ...
 class TripEnded(DomainError): ...
 
 
+class WrappedSnapshotTooLarge(DomainError): ...
+
+
 class TripAlreadyStarted(DomainError): ...
 
 
@@ -339,6 +342,25 @@ class DayNotCurrent(DomainError): ...
 class DayLocked(DomainError): ...
 
 
+# Group budget (Story S3-6): rooms, expenses and paying each other back.
+class InvalidRooms(DomainError): ...
+
+
+class SplitMismatch(DomainError): ...
+
+
+class InvalidExpense(DomainError): ...
+
+
+class ExpenseNotFound(DomainError): ...
+
+
+class NotExpenseOwner(DomainError): ...
+
+
+class SettlementNotFound(DomainError): ...
+
+
 class TripActivityNotFound(DomainError): ...
 
 
@@ -348,10 +370,37 @@ class NotCheckedOff(DomainError): ...
 class PlaceReviewNotFound(DomainError): ...
 
 
+class TripReviewNeeded(DomainError): ...
+
+
 class JournalEntryNotFound(DomainError): ...
 
 
 class JournalEntryNotYours(DomainError): ...
+
+
+# ---- photo guessing game (app/services/game.py) ----
+
+
+class GameRoundNotFound(DomainError): ...
+
+
+class GameRoundAlreadyGuessed(DomainError): ...
+
+
+class GamePoolEmpty(DomainError): ...
+
+
+class GamePhotoUnavailable(DomainError): ...
+
+
+class GameRoundNotGuessed(DomainError): ...
+
+
+class GameSuitcaseEmpty(DomainError): ...
+
+
+class GameDestinationNotFound(DomainError): ...
 
 
 # (HTTP status, code, message, field)
@@ -452,18 +501,35 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
                            "Only whoever wrote an entry, or the trip's owner, can remove it.", None),
     TripNotFinished: (409, "TRIP_NOT_FINISHED", "The photo album opens once the trip's planning is finished.", None),
     TripEnded: (409, "TRIP_ENDED", "This trip has ended, so it can't be changed any more.", None),
+    WrappedSnapshotTooLarge: (413, "WRAPPED_TOO_LARGE", "This trip's Wrapped is too large to keep.", None),
     TripAlreadyStarted: (409, "TRIP_ALREADY_STARTED", "This trip has already been started.", None),
     TripNotTraveling: (409, "TRIP_NOT_TRAVELING", "Start the trip first.", None),
     DayNotCurrent: (409, "DAY_NOT_CURRENT", "That day isn't the trip's current day. Refresh to see where the trip is.",
                     None),
     DayLocked: (409, "DAY_LOCKED", "Only the current day's activities can be checked off.", None),
+    InvalidRooms: (422, "INVALID_ROOMS", "Everyone on the trip needs exactly one room.", "rooms"),
+    SplitMismatch: (422, "SPLIT_MISMATCH", "The shares don't add up to the expense's total.", "shares"),
+    InvalidExpense: (422, "INVALID_EXPENSE", "That expense couldn't be saved. Check who paid and who's in it.", None),
+    ExpenseNotFound: (404, "EXPENSE_NOT_FOUND", "That expense isn't on this trip anymore.", None),
+    NotExpenseOwner: (403, "NOT_EXPENSE_OWNER",
+                      "Only whoever added or paid for an expense, or the trip's owner, can change it.", None),
+    SettlementNotFound: (404, "SETTLEMENT_NOT_FOUND", "That payment isn't on this trip anymore.", None),
     TripActivityNotFound: (404, "ACTIVITY_NOT_FOUND", "That activity isn't on that day of the trip.", None),
     NotCheckedOff: (409, "NOT_CHECKED_OFF", "Check a place off before reviewing it.", None),
     PlaceReviewNotFound: (404, "PLACE_REVIEW_NOT_FOUND", "You haven't reviewed that place.", None),
+    TripReviewNeeded: (409, "TRIP_REVIEW_NEEDED", "Rate the trip before ending it.", None),
     AlbumLocationInvalid: (422, "ALBUM_LOCATION_INVALID", "That location couldn't be read. Pick it again.", "location"),
     AlbumFull: (409, "ALBUM_FULL", "This trip's album is full. Remove a few photos to add more.", None),
     AlbumPhotoNotYours: (403, "ALBUM_PHOTO_NOT_YOURS", "Only whoever added a photo, or the trip's owner, can remove it.",
                          None),
+    # The photo guessing game. Rounds are private, like conversations: another player's round is reported as missing.
+    GameRoundNotFound: (404, "GAME_ROUND_NOT_FOUND", "That round wasn't found. Start a new one.", None),
+    GameRoundAlreadyGuessed: (409, "GAME_ROUND_ALREADY_GUESSED", "You've already guessed this round.", None),
+    GamePoolEmpty: (503, "GAME_POOL_EMPTY", "The guessing game has no places to show yet.", None),
+    GamePhotoUnavailable: (502, "GAME_PHOTO_UNAVAILABLE", "We couldn't load this round's photo. Start a new round.", None),
+    GameRoundNotGuessed: (409, "GAME_ROUND_NOT_GUESSED", "Guess where this place is before keeping or tossing it.", None),
+    GameSuitcaseEmpty: (422, "GAME_SUITCASE_EMPTY", "Keep a few places you like first: your trip is built from them.", None),
+    GameDestinationNotFound: (422, "GAME_DESTINATION_NOT_FOUND", "We couldn't find the city your kept places are in. Try keeping a few more.", None),
 }
 
 # Transient Firestore failures are our fault, not the caller's.

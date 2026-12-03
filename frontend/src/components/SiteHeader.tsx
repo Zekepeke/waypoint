@@ -21,9 +21,11 @@ interface NavItem {
 // Settings live in the account menu (AccountMenu), alongside the rest of the profile.
 const APP_LINKS: NavItem[] = [
   { label: "Home", href: routes.landing, isActive: (p) => p === routes.landing },
-  { label: "My Trips", href: routes.myTrips, isActive: (p) => p === routes.myTrips },
+  // A trip's planner belongs to My Trips, where it's opened from.
+  { label: "My Trips", href: routes.myTrips, isActive: (p) => p === routes.myTrips || p === "/trip-planning" },
   { label: "Create Trip", href: routes.createTrip, isActive: (p) => p === routes.createTrip },
   { label: "Browse Trips", href: routes.browseTrips, isActive: (p) => p === routes.browseTrips || p === "/trip-preview" },
+  { label: "Play", href: routes.game, isActive: (p) => p === routes.game },
 ];
 
 const LANDING_LINKS = [
@@ -34,9 +36,6 @@ const LANDING_LINKS = [
 
 /** The landing page and the auth modal routes that render it. */
 const LANDING_PATHS: string[] = [routes.landing, routes.login, routes.createAccount];
-/** Pages that are the whole window, with their own way back: the trip planner (its header has a back arrow). */
-const NO_BAR_PATHS: string[] = ["/trip-planning"];
-
 
 /** The app-wide navigation bar, mounted once in the root layout. */
 export default function SiteHeader() {
@@ -118,9 +117,6 @@ export default function SiteHeader() {
       )}
     </Link>
   );
-
-  // After every hook (they run on every render): the planner leaves the window to the trip itself.
-  if (NO_BAR_PATHS.includes(pathname)) return null;
 
   return (
     <header className={onLanding ? "wp-navbar wp-navbar--landing" : "wp-navbar"} ref={headerRef}>

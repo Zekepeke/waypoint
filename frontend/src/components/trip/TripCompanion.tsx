@@ -14,6 +14,8 @@ import PlaceReview from "@/components/trip/PlaceReview";
 import PlaceReviews from "@/components/trip/PlaceReviews";
 import TravelIcon from "@/components/trip/TravelIcon";
 import WriteAboutButton from "@/components/trip/WriteAboutButton";
+import LogExpenseButton from "@/components/budget/LogExpenseButton";
+import { expensesAt, type Expense } from "@/lib/budget";
 import { Button, Modal } from "@/components/ui";
 import type { AlbumPhoto, JournalEntry, PlanActivityWeather, PlanDayWeather, TripPlanResponse, TripResponse, TripRouteResult } from "@/lib/api";
 import { buildTripLogistics, type CalendarLogisticsItem } from "@/lib/calendarLogistics";
@@ -53,6 +55,11 @@ export interface TripCompanionProps {
   onDayChange?: (day: number) => void;
   /** Write a journal entry about an activity, from its card on the map. */
   onWriteAbout?: (place: TripLocation) => void;
+  /** The group's expenses (Story S3-6): what was spent at each place shows on its card, and each place can log one,
+   * like writing about it. */
+  expenses?: Expense[];
+  onLogExpense?: (place: TripLocation) => void;
+  onOpenExpense?: (expense: Expense) => void;
   /** An ended trip: shown as it was, with nothing to add to it (no photos or entries from its cards). */
   readOnly?: boolean;
   /** Traveling mode (Story 5): the trip's current day, its finished days and what's checked off. Each day is then a
@@ -123,6 +130,7 @@ function dayDate(startDate: string, day: number): string {
  */
 export default function TripCompanion({
   trip, plan, route, now: fixedNow, photos, journal, onOpenPhoto, onOpenJournal, onPhotoAdded, onDayChange, onWriteAbout, readOnly = false,
+  expenses, onLogExpense, onOpenExpense,
   travel = null, onSetDone, onFinishDay, myPlans = [], reviews = null, myUid = null, myUsername = null,
   onSaveReview, onDeleteReview,
 }: TripCompanionProps) {
@@ -382,7 +390,11 @@ export default function TripCompanion({
           {morning.length > 0 && <TravelRows items={morning} label="Before the day's plans" />}
           {stops.length === 0 ? (
             dayLogistics.length === 0 && <p className="wp-body-sm wp-companion-muted">
-              {current?.kind === "departure" ? "Heading home today." : current?.kind === "transit" ? "A day on the road." : "Nothing planned: a free day."}
+              {current?.kind === "departure" ? "Heading home today."
+                : current?.kind === "transit"
+                  ? (plan.days?.find((d) => d.date?.slice(0, 10) === current?.planDate?.slice(0, 10))?.driveMinutes
+                    ? "A day on the road." : "Getting there: nothing is planned until you land.")
+                  : "Nothing planned: a free day."}
             </p>
           ) : (
             <ol className="wp-companion-stops">
@@ -440,6 +452,7 @@ export default function TripCompanion({
                       <span className="wp-companion-stop-actions">
                         <AddActivityPhoto tripId={trip.id} place={s} onAdded={onPhotoAdded} />
                         {onWriteAbout && <WriteAboutButton place={s} onWrite={onWriteAbout} />}
+                        {onLogExpense && <LogExpenseButton place={s} onLog={onLogExpense} />}
                       </span>
                     )}
                   </li>
@@ -500,6 +513,8 @@ export default function TripCompanion({
                 journalEntries={entriesForLocation(journal, selected)}
                 onOpenPhoto={onOpenPhoto}
                 onOpenJournal={onOpenJournal}
+                expenses={expensesAt(expenses, selected)}
+                onOpenExpense={onOpenExpense}
                 onClose={() => setPicked(null)}
                 actions={(
                   <>
@@ -515,6 +530,7 @@ export default function TripCompanion({
                   <>
                     <AddActivityPhoto key={selected.id} tripId={trip.id} place={selected} onAdded={onPhotoAdded} />
                     {onWriteAbout && <WriteAboutButton place={selected} onWrite={onWriteAbout} />}
+                    {onLogExpense && <LogExpenseButton place={selected} onLog={onLogExpense} />}
                   </>
                 )} />
             )}
@@ -572,6 +588,15 @@ export default function TripCompanion({
         <FullTripMap trip={trip} plan={plan} route={route} initialDay={day} withDirections
           photos={photos} journal={journal} onOpenPhoto={onOpenPhoto} onOpenJournal={onOpenJournal}
           onPhotoAdded={onPhotoAdded} onClose={() => setExpanded(false)}
+          expenses={expenses}
+          onOpenExpense={onOpenExpense ? (expense) => {
+            setExpanded(false); // the form opens over the page, not over the map
+            onOpenExpense(expense);
+          } : undefined}
+          onLogExpense={onLogExpense ? (place) => {
+            setExpanded(false);
+            onLogExpense(place);
+          } : undefined}
           onWriteAbout={onWriteAbout ? (place) => {
             setExpanded(false); // the journal opens over the page, not over the map
             onWriteAbout(place);

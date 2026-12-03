@@ -5,6 +5,7 @@ import logging
 import re
 from typing import Any, Optional, Union
 
+from recommendation_system.budget.pricing import to_usd
 from app.schemas.flights import AirportLocation, FlightRouteResult, FlightSegment
 from app.services.duffel.client import DuffelClient, get_duffel_client
 from app.services.flights.airports import get_airport_location
@@ -46,6 +47,73 @@ def is_seaplane_flight(flight: FlightRouteResult) -> bool:
     return any(k in orig_top or k in dest_top or k in airline_top for k in seaplane_keywords)
 
 
+def _parse_slice(
+    offer: dict[str, Any], slice_: dict[str, Any], departure_city: str, destination_city: str,
+) -> tuple[list[FlightSegment], list[dict[str, float]]]:
+    """One slice of an offer (the way there, or the way back) as its segments, and the waypoints drawn for it."""
+    segments: list[FlightSegment] = []
+    waypoints: list[dict[str, float]] = []
+    segments_raw = slice_.get("segments", [])
+    for idx, seg in enumerate(segments_raw):
+        orig_raw = seg.get("origin") or {}
+        dest_raw = seg.get("destination") or {}
+        orig_iata = orig_raw.get("iata_code") or ""
+        dest_iata = dest_raw.get("iata_code") or ""
+
+        # Prefer stored airport location coordinates if missing
+        cached_orig = get_airport_location(orig_iata, fallback_city=departure_city)
+        cached_dest = get_airport_location(dest_iata, fallback_city=destination_city)
+
+        orig_lat = float(orig_raw.get("latitude") or cached_orig.latitude or 0.0)
+        orig_lng = float(orig_raw.get("longitude") or cached_orig.longitude or 0.0)
+        dest_lat = float(dest_raw.get("latitude") or cached_dest.latitude or 0.0)
+        dest_lng = float(dest_raw.get("longitude") or cached_dest.longitude or 0.0)
+
+        orig_loc = AirportLocation(
+            iata=orig_iata,
+            name=orig_raw.get("name") or orig_raw.get("city_name") or cached_orig.name,
+            latitude=orig_lat,
+            longitude=orig_lng,
+            city_name=orig_raw.get("city_name") or cached_orig.city_name,
+        )
+        dest_loc = AirportLocation(
+            iata=dest_iata,
+            name=dest_raw.get("name") or dest_raw.get("city_name") or cached_dest.name,
+            latitude=dest_lat,
+            longitude=dest_lng,
+            city_name=dest_raw.get("city_name") or cached_dest.city_name,
+        )
+
+        carrier = seg.get("operating_carrier") or seg.get("marketing_carrier") or offer.get("owner") or {}
+        flight_num = seg.get("operating_carrier_flight_number") or seg.get("marketing_carrier_flight_number") or ""
+        airline_name = carrier.get("name") or (offer.get("owner") or {}).get("name") or "Airline"
+        carrier_code = carrier.get("iata_code") or (offer.get("owner") or {}).get("iata_code") or ""
+        full_flight_num = (
+            f"{carrier_code} {flight_num}".strip()
+            if (carrier_code and flight_num and not flight_num.startswith(carrier_code))
+            else flight_num
+        )
+
+        segment = FlightSegment(
+            origin=orig_loc,
+            destination=dest_loc,
+            airline=airline_name,
+            airline_code=carrier_code or None,
+            flight_number=full_flight_num,
+            departing_at=seg.get("departing_at") or "",
+            arriving_at=seg.get("arriving_at") or "",
+            duration=parse_duration_text(seg.get("duration") or ""),
+        )
+        segments.append(segment)
+
+        if idx == 0 and orig_lat and orig_lng:
+            waypoints.append({"lat": orig_lat, "lng": orig_lng})
+        if dest_lat and dest_lng:
+            waypoints.append({"lat": dest_lat, "lng": dest_lng})
+
+    return segments, waypoints
+
+
 def parse_duffel_offers(
     offers: list[dict[str, Any]],
     departure_city: str,
@@ -64,70 +132,13 @@ def parse_duffel_offers(
             if not offer_slices:
                 continue
             outbound = offer_slices[0]
-            segments_raw = outbound.get("segments", [])
-            if not segments_raw:
+            if not outbound.get("segments"):
                 continue
 
-            segments: list[FlightSegment] = []
-            waypoints: list[dict[str, float]] = []
-
-            for idx, seg in enumerate(segments_raw):
-                orig_raw = seg.get("origin") or {}
-                dest_raw = seg.get("destination") or {}
-                orig_iata = orig_raw.get("iata_code") or ""
-                dest_iata = dest_raw.get("iata_code") or ""
-
-                # Prefer stored airport location coordinates if missing
-                cached_orig = get_airport_location(orig_iata, fallback_city=departure_city)
-                cached_dest = get_airport_location(dest_iata, fallback_city=destination_city)
-
-                orig_lat = float(orig_raw.get("latitude") or cached_orig.latitude or 0.0)
-                orig_lng = float(orig_raw.get("longitude") or cached_orig.longitude or 0.0)
-                dest_lat = float(dest_raw.get("latitude") or cached_dest.latitude or 0.0)
-                dest_lng = float(dest_raw.get("longitude") or cached_dest.longitude or 0.0)
-
-                orig_loc = AirportLocation(
-                    iata=orig_iata,
-                    name=orig_raw.get("name") or orig_raw.get("city_name") or cached_orig.name,
-                    latitude=orig_lat,
-                    longitude=orig_lng,
-                    city_name=orig_raw.get("city_name") or cached_orig.city_name,
-                )
-                dest_loc = AirportLocation(
-                    iata=dest_iata,
-                    name=dest_raw.get("name") or dest_raw.get("city_name") or cached_dest.name,
-                    latitude=dest_lat,
-                    longitude=dest_lng,
-                    city_name=dest_raw.get("city_name") or cached_dest.city_name,
-                )
-
-                carrier = seg.get("operating_carrier") or seg.get("marketing_carrier") or offer.get("owner") or {}
-                flight_num = seg.get("operating_carrier_flight_number") or seg.get("marketing_carrier_flight_number") or ""
-                airline_name = carrier.get("name") or (offer.get("owner") or {}).get("name") or "Airline"
-                carrier_code = carrier.get("iata_code") or (offer.get("owner") or {}).get("iata_code") or ""
-                full_flight_num = (
-                    f"{carrier_code} {flight_num}".strip()
-                    if (carrier_code and flight_num and not flight_num.startswith(carrier_code))
-                    else flight_num
-                )
-
-                segment = FlightSegment(
-                    origin=orig_loc,
-                    destination=dest_loc,
-                    airline=airline_name,
-                    airline_code=carrier_code or None,
-                    flight_number=full_flight_num,
-                    departing_at=seg.get("departing_at") or "",
-                    arriving_at=seg.get("arriving_at") or "",
-                    duration=parse_duration_text(seg.get("duration") or ""),
-                )
-                segments.append(segment)
-
-                if idx == 0 and orig_lat and orig_lng:
-                    waypoints.append({"lat": orig_lat, "lng": orig_lng})
-                if dest_lat and dest_lng:
-                    waypoints.append({"lat": dest_lat, "lng": dest_lng})
-
+            segments, waypoints = _parse_slice(offer, outbound, departure_city, destination_city)
+            # The way home, when it was searched as a round trip: its times, for the trip's last day.
+            return_segments = (_parse_slice(offer, offer_slices[1], destination_city, departure_city)[0]
+                               if len(offer_slices) > 1 else [])
             if not segments:
                 continue
 
@@ -155,11 +166,13 @@ def parse_duffel_offers(
                     destination_airport=last_seg.destination,
                     airline=primary_airline,
                     flight_number=first_seg.flight_number,
-                    price_usd=total_amount if total_amount > 0 else None,
+                    # Fares in another currency are converted, not taken for dollars (None if it's not known).
+                    price_usd=to_usd(total_amount, currency) if total_amount > 0 else None,
                     price_formatted=f"${total_amount:,.0f}" if currency == "USD" else f"{currency} {total_amount:,.0f}",
                     duration_text=duration_text,
                     stops=stops_count,
                     segments=segments,
+                    return_segments=return_segments,
                     waypoints=waypoints,
                     booking_url=booking_url,
                     is_live=True,

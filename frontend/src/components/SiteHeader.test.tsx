@@ -12,15 +12,11 @@ vi.mock("next/navigation", () => import("@/test/navigation"));
 const primaryNav = () => screen.getByRole("navigation", { name: "Primary" });
 
 describe("SiteHeader", () => {
-  it("isn't shown over the trip planner, which has its own way back, but is everywhere else", () => {
+  it("is over the trip planner too, with My Trips marked as where it belongs", () => {
     signedIn();
     setPathname("/trip-planning", "id=trip-1");
-    const { container, unmount } = render(<SiteHeader />);
-    expect(container).toBeEmptyDOMElement();
-    unmount();
-    setPathname("/trip-album", "id=trip-1");
     render(<SiteHeader />);
-    expect(screen.getByRole("navigation", { name: "Primary" })).toBeInTheDocument();
+    expect(within(primaryNav()).getByRole("link", { name: "My Trips" })).toHaveAttribute("aria-current", "page");
   });
 
   it("signed out: shows Log in and Sign up, and no app links", () => {
@@ -124,6 +120,7 @@ describe("SiteHeader", () => {
     ["/trips", "My Trips"],
     ["/trips/create", "Create Trip"],
     ["/browse", "Browse Trips"],
+    ["/game", "Play"],
   ])("marks the active route with aria-current: %s -> %s", (path, label) => {
     signedIn();
     setPathname(path);

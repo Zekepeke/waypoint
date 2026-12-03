@@ -8,6 +8,8 @@ export const routes = {
   myTrips: "/trips",
   createTrip: "/trips/create",
   browseTrips: "/browse",
+  /** The photo guessing game (app/game): guess where places are, keep the ones you'd visit, plan a trip from them. */
+  game: "/game",
   profile: "/profile",
   preferences: "/profile?tab=preferences",
   completeProfile: "/complete-profile",
@@ -15,6 +17,8 @@ export const routes = {
   tripCalendar: (id: string) => `/calendar?id=${encodeURIComponent(id)}`,
   /** The trip's group packing list (app/packing). Members only. */
   tripPacking: (id: string) => `/packing?id=${encodeURIComponent(id)}`,
+  /** The trip's group budget: estimate, expenses, balances and paying back (app/budget). Members only. */
+  tripBudget: (id: string) => `/budget?id=${encodeURIComponent(id)}`,
   /** A trip as Browse Trips and the homepage show it: a showcase to look through and copy (app/trip-preview). Open to
    * anyone for a public trip. A share link opens the planner's read-only view instead (/trip-planning?id=...). */
   tripPreview: (id: string) => `/trip-preview?id=${encodeURIComponent(id)}`,

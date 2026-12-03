@@ -3,6 +3,7 @@ started on day 1, its members finish its days one at a time, and finishing the l
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 import pytest
@@ -50,7 +51,11 @@ def _start(db: FakeDb, uid: str = "owner"):  # type: ignore[no-untyped-def]
     return _client(db, uid).post(f"/trips/t1/start?expectedVersion={db.store['trips/t1']['version']}")
 
 
-def _finish(db: FakeDb, day: int, uid: str = "owner"):  # type: ignore[no-untyped-def]
+def _finish(db: FakeDb, day: int, uid: str = "owner", rate: bool = True):  # type: ignore[no-untyped-def]
+    """Finish a day. Whoever finishes the last day rates the trip first (rate=False leaves it unrated)."""
+    if rate and f"trips/t1/tripReviews/{uid}" not in db.store:
+        now = datetime.now(timezone.utc)
+        db.store[f"trips/t1/tripReviews/{uid}"] = {"uid": uid, "stars": 5, "text": "", "createdAt": now, "updatedAt": now}
     version = db.store["trips/t1"]["version"]
     return _client(db, uid).post(f"/trips/t1/travel/days/{day}/finish?expectedVersion={version}")
 
@@ -130,6 +135,38 @@ def test_finishing_the_last_day_completes_the_trip(db):
     assert body["status"] == "completed" and body["endedAt"] is not None
     assert sorted(body["completedDays"]) == ["1", "2", "3", "4", "5"]
     assert db.applied[-1]["label"] == "Finished the trip"
+
+
+def test_whoever_finishes_the_last_day_rates_the_trip_first(db):
+    _start(db)
+    for day in range(1, 5):
+        _finish(db, day, rate=False)  # only the last day asks for it
+    res = _finish(db, 5, "friend", rate=False)
+    assert res.status_code == 409 and res.json()["error"]["code"] == "TRIP_REVIEW_NEEDED"
+    assert _client(db, "friend").put("/trips/t1/trip-review", json={"stars": 4}).status_code == 200
+    assert _finish(db, 5, "friend", rate=False).json()["status"] == "completed"
+
+
+def test_a_trip_being_planned_cant_be_rated_yet(db):
+    res = _client(db, "owner").put("/trips/t1/trip-review", json={"stars": 4})
+    assert res.status_code == 409 and res.json()["error"]["code"] == "TRIP_NOT_TRAVELING"
+
+
+def test_the_group_sees_every_members_rating_and_the_average(db):
+    _start(db)
+    _client(db, "owner").put("/trips/t1/trip-review", json={"stars": 5, "text": "Best trip"})
+    _client(db, "friend").put("/trips/t1/trip-review", json={"stars": 4})
+    body = _client(db, "friend").get("/trips/t1/trip-review").json()
+    assert (body["average"], body["count"]) == (4.5, 2)
+    assert body["mine"]["uid"] == "friend" and body["mine"]["stars"] == 4
+    assert {r["uid"] for r in body["reviews"]} == {"owner", "friend"}
+    assert _client(db, "stranger").get("/trips/t1/trip-review").status_code in (403, 404)
+
+
+@pytest.mark.parametrize("stars", [0, 6, 4.5, None])
+def test_a_trip_rating_is_whole_stars_from_one_to_five(db, stars):
+    _start(db)
+    assert _client(db, "owner").put("/trips/t1/trip-review", json={"stars": stars}).status_code == 422
 
 
 def test_a_completed_trip_takes_no_more_days(db):

@@ -1,7 +1,7 @@
 "use client";
 
 import Icon from "@/components/Icon";
-import React, { useState, useEffect, useLayoutEffect, useRef, Suspense, type DragEvent, type ReactNode } from "react";
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, Suspense, type DragEvent, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ApiError,
@@ -59,8 +59,10 @@ import {
   type TripVersion,
   type TripVersionPreview,
 } from "@/lib/api";
-import { attachAirports, buildFlightLegs, placeFlightLegs } from "@/lib/flightLegs";
+import { attachAirports, buildFlightLegs, matchSideLeg, placeFlightLegs } from "@/lib/flightLegs";
+import { LegFlightCard, MainFlightCard } from "@/components/planning/TripFlights";
 import { buildTripLogistics } from "@/lib/calendarLogistics";
+import { landingOf, landingText } from "@/lib/flightLanding";
 import { LogisticsTimeline } from "@/components/calendar/TripLogistics";
 import { auth } from "@/lib/firebase";
 import { Button, Modal, Toast } from "@/components/ui";
@@ -146,6 +148,11 @@ import { summarizeAdded } from "@/lib/pinnedEvents";
 const PLAN_DATES_MISMATCH_MESSAGE = "Your plan doesn't match your trip dates. Try again to update it.";
 import PlaceFacts from "@/components/PlaceFacts";
 import BudgetTracker, { CostBadge, liveTripBudget } from "@/components/itinerary/BudgetTracker";
+import AddExpenseModal from "@/components/budget/AddExpenseModal";
+import LogExpenseButton from "@/components/budget/LogExpenseButton";
+import { expensePlacesFrom, expensesAt, prefetchGroupBudget, presetFromPlace, type Expense, type ExpensePreset } from "@/lib/budget";
+import { formatCents } from "@/lib/money";
+import { useGroupBudget } from "@/lib/useGroupBudget";
 import { fareOf, type SideTripsCost, type StayCost } from "@/lib/tripCosts";
 import { getNormalizedCoords } from "@/lib/mapCache";
 import { exportDataFromTrip, exportTrip } from "@/lib/tripExport";
@@ -214,12 +221,6 @@ const ASSISTANT_RESIZE_MS = 260;
 const ASSISTANT_RESIZE_EASING = "cubic-bezier(0.2, 0, 0, 1)"; // eases out: quick to move, gentle to settle
 /** The chat's size when the traveler changed it (null: its usual size). `height` null: the map's full height. */
 type AssistantSize = { width: number; height: number | null };
-
-/** The chat starts open, at its usual size, where the map has room for it beside the itinerary (md and up); on a
- * phone it would cover the whole map, so it waits to be opened there. */
-function assistantStartsOpen(): boolean {
-  return typeof window !== "undefined" && window.matchMedia?.("(min-width: 768px)").matches === true;
-}
 
 function addDaysIso(baseIso: string, offsetDays: number): string {
   const d = new Date(`${baseIso.slice(0, 10)}T12:00:00Z`);
@@ -438,7 +439,8 @@ function TripPlanningContent({
   // when their link is opened, by place id.
   const [linkedPlaces, setLinkedPlaces] = useState<Record<string, SwapSuggestion>>({});
   const openingLinkRef = useRef<string | null>(null); // the link opened last, so a slower fetch can't replace it
-  const [assistantOpen, setAssistantOpen] = useState(assistantStartsOpen);
+  // Closed when the trip opens (its itinerary and map come first); its pill on the map opens it.
+  const [assistantOpen, setAssistantOpen] = useState(false);
   // The chat made larger (its button) or dragged to a size of the traveler's own, for reading longer answers and
   // change cards. Each visit starts at its usual size.
   const [assistantSize, setAssistantSize] = useState<AssistantSize | null>(null);
@@ -515,6 +517,10 @@ function TripPlanningContent({
   }, []);
   // Whether the traveler has rearranged the generated plan: re-planning would replace that.
   const [editedByHand, setEditedByHand] = useState(false);
+  // A newly picked flight lands at a different time, and the plan has the traveler's own changes: asked before the
+  // days are planned again around it (which replaces them). `landsAt`: when it lands, as the airline gives it.
+  const [flightReplan, setFlightReplan] = useState<{ landsAt: string | null } | null>(null);
+  const [replanningForFlight, setReplanningForFlight] = useState(false);
 
   // Look up the photos of the plan's visits and the top suggestions as soon as they arrive, so those cards paint at
   // once; every other card looks its photo up when scrolled to. Leaving the page drops whatever is still queued.
@@ -692,30 +698,16 @@ function TripPlanningContent({
   const [accessKind, setAccessKind] = useState<"missing" | "private">("private");
   // Bumped by "Try again" on a trip that failed to load: the loading effect runs again.
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [isFlightOpen, setIsFlightOpen] = useState(false);
   const [isBudgetOpen, setIsBudgetOpen] = useState(false);
   const [additionalMenuTab, setAdditionalMenuTab] = useState<"suggestions" | "places" | "must-visit" | "exclude" | "styles">("suggestions");
   // The suggested city or park picked in the Locations tab, pinned and zoomed to on the map while that tab is open.
   const [pickedSuggestedPlace, setPickedSuggestedPlace] = useState<SuggestedPlace | null>(null);
 
   // Mutually exclusive map popup toggles: opening one automatically closes any other; closing returns to base state
-  const toggleFlightModal = () => {
-    setIsFlightOpen((prev) => {
-      const next = !prev;
-      if (next) {
-        setIsBudgetOpen(false);
-        setAssistantOpen(false);
-        setIsAddStopsOpen(false);
-      }
-      return next;
-    });
-  };
-
   const toggleBudgetModal = () => {
     setIsBudgetOpen((prev) => {
       const next = !prev;
       if (next) {
-        setIsFlightOpen(false);
         setAssistantOpen(false);
         setIsAddStopsOpen(false);
       }
@@ -730,7 +722,6 @@ function TripPlanningContent({
     setAssistantOpen((prev) => {
       const next = !prev;
       if (next) {
-        setIsFlightOpen(false);
         setIsBudgetOpen(false);
         setIsAddStopsOpen(false);
       } else {
@@ -744,7 +735,6 @@ function TripPlanningContent({
     setIsAddStopsOpen((prev) => {
       const next = !prev;
       if (next) {
-        setIsFlightOpen(false);
         setIsBudgetOpen(false);
         setAssistantOpen(false);
       } else {
@@ -1585,10 +1575,38 @@ function TripPlanningContent({
       }
     : undefined;
 
+  // The group budget (Sprint 3, Story 6): its own page too. Members only.
+  const handleViewBudget = tripId
+    ? () => {
+        void flushPlanSave();
+        prefetchGroupBudget(tripId); // already on its way if the Trip menu started it
+        router.push(routes.tripBudget(tripId));
+      }
+    : undefined;
+
+  // Opening the Trip menu starts loading the pages it links to (their code, and the budget's numbers, which take the
+  // longest), so the one picked opens without waiting on all of it.
+  const warmTripPages = React.useCallback(() => {
+    if (!tripId || !myRole) return;
+    router.prefetch(routes.tripBudget(tripId));
+    router.prefetch(routes.tripPacking(tripId));
+    router.prefetch(`/calendar?id=${encodeURIComponent(tripId)}`);
+    prefetchGroupBudget(tripId);
+  }, [tripId, myRole, router]);
+
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
   const canEditPlan = (!tripId || canEditMustVisit) && previewChange === null && versionPreview === null && regen === null;
   // Someone who can only look at the trip (a visitor, a shared link): nothing they do is saved, so no save status.
   const viewOnly = Boolean(tripId) && !canEditMustVisit;
+  // The group budget (Story S3-6): a member logs what they spent at a stop from its card, and sees what the group
+  // spent there, the way the album has photos and journal notes on each place. Members only.
+  const isTripMember = Boolean(tripId && myRole);
+  const groupBudget = useGroupBudget(tripId, isTripMember);
+  const [expenseEditor, setExpenseEditor] = useState<
+    { key: number; expense: Expense | null; preset: ExpensePreset | null } | null
+  >(null);
+  const [expenseNotice, setExpenseNotice] = useState<string | null>(null);
+  const placesToLog = useMemo(() => expensePlacesFrom(locations), [locations]);
   // A community or premade trip opened from Browse Trips or the homepage (their links add ?via=browse), by someone
   // not on it: just the plan, without the traveler count, flights, hotels, weather or additional activities. A trip
   // opened from a share link keeps those.
@@ -1767,6 +1785,8 @@ function TripPlanningContent({
     () => (sideLegPicksFor.tripId === tripId ? sideLegPicksFor.picks : {}),
     [sideLegPicksFor, tripId]
   );
+  // The step after a flight is picked (afterFlightPicked, below), current on every render for the callback here.
+  const afterFlightPickedRef = useRef<((before: FlightRouteResult | null | undefined, picked: FlightRouteResult) => void) | null>(null);
   const pickSideLeg = React.useCallback(
     (legIndex: number, flight: FlightRouteResult) => {
       setSideLegPicksFor((prev) => ({
@@ -1777,9 +1797,11 @@ function TripPlanningContent({
       const key = (f: FlightRouteResult) => (f.id || f.flightNumber || "").trim().replace(/\s+/g, "").toUpperCase();
       const optionIndex = leg?.options?.findIndex((o) => key(o) !== "" && key(o) === key(flight)) ?? -1;
       if (!tripId || optionIndex < 0) return; // nothing to match it to: the pick stays for this visit only
+      const before = sideLegPicks[legIndex] ?? leg?.flight ?? null;
       void selectSideTripFlight(tripId, legIndex, optionIndex)
         .then((saved) => {
           setSideTripFlightsFor({ tripId, flights: saved });
+          afterFlightPickedRef.current?.(before, flight);
           setSideLegPicksFor((prev) => {
             if (prev.tripId !== tripId) return prev;
             const rest = { ...prev.picks };
@@ -1791,7 +1813,7 @@ function TripPlanningContent({
           // not saved (the trip changed meanwhile, or offline): the pick still shows for this visit
         });
     },
-    [tripId, sideTripFlights]
+    [tripId, sideTripFlights, sideLegPicks]
   );
   // The flights of a destination trip (A to B, B to C, C to B, B to A…), each a pseudo-day in the day bar: no itinerary
   // day, just that flight's path highlighted on the map.
@@ -1890,6 +1912,16 @@ function TripPlanningContent({
     [flightLegs, rawPlanDays],
   );
   const activeFlightLeg = pickedFlightLeg != null && pickedFlightLeg < flightLegs.length ? pickedFlightLeg : null;
+  // The additional destinations' flights that fly each leg between destinations (placed between their days in the
+  // itinerary); the rest (driven, or not matched to a leg) are listed on the flight card above the days.
+  const sideLegMatches = React.useMemo(
+    () => placedFlightLegs.map((leg) => matchSideLeg(leg, sideTripFlights?.legs)),
+    [placedFlightLegs, sideTripFlights],
+  );
+  const unplacedSideLegs = React.useMemo(
+    () => (sideTripFlights?.legs ?? []).filter((side) => !sideLegMatches.some((m) => m?.leg.index === side.index)),
+    [sideTripFlights, sideLegMatches],
+  );
   useEffect(() => {
     if ((loadedTrip?.tripType ?? tripType) !== "destination" || extraDestinations === 0) return;
     if (!flightsEnabled) return; // flight suggestions switched off for this trip: none asked for or shown
@@ -2333,6 +2365,42 @@ function TripPlanningContent({
     (planDates[0] !== loadedTrip?.startDate ||
       planDates[planDates.length - 1] !== loadedTrip?.endDate ||
       planDates.length !== tripDayCount);
+
+  /** Plan the days again around the trip's flights (the search is reused, so it's quick): nothing before landing. */
+  async function replanAroundFlight(landsAt: string | null) {
+    if (!tripId) return;
+    setReplanningForFlight(true);
+    setCurrentSaveStatus("Replanning…");
+    try {
+      await flushPlanSave();
+      const token = (await firebaseUser?.getIdToken()) ?? undefined;
+      await generateAndGetPlan(tripId, token);
+      await refreshWorkspaceRef.current?.({ force: true }); // shows the new plan as the backend stored it
+      setEditedByHand(false);
+      setPlanFailed(false);
+      setCurrentSaveStatus("Saved to cloud");
+      flash(landsAt ? `Planned around your flight: it lands ${landingText(landsAt)}.` : "Planned around your flight.", 4500);
+    } catch (err) {
+      setCurrentSaveStatus("Not saved");
+      if (isPlanGenerationFailed(err)) showPlanGenerationFailed();
+      else if (!isTripConflict(err)) showEditError(err instanceof ApiError ? err.message : PLAN_GENERATION_FAILED_MESSAGE);
+    } finally {
+      setReplanningForFlight(false);
+      setFlightReplan(null);
+    }
+  }
+
+  /** A flight was picked and saved: when it lands at another time than the one before, the days are planned again
+   * around it, at once, or after asking when the traveler has changed the plan themselves. */
+  function afterFlightPicked(before: FlightRouteResult | null | undefined, picked: FlightRouteResult) {
+    const landsAt = landingOf(picked);
+    if (landsAt === landingOf(before)) return;
+    if (editedByHand) setFlightReplan({ landsAt });
+    else void replanAroundFlight(landsAt);
+  }
+  useEffect(() => {
+    afterFlightPickedRef.current = afterFlightPicked;
+  });
 
   function showPlanGenerationFailed() {
     setEditError(null);
@@ -3440,10 +3508,11 @@ function TripPlanningContent({
             type="button"
             onClick={open}
             className={`w-full rounded-lg border border-dashed border-border bg-transparent text-[11px] font-semibold text-muted hover:text-amber hover:border-amber/60 cursor-pointer transition-colors ${
-              visits.length === 0 ? "py-5" : "py-1.5"
+              visits.length === 0 && day.kind !== "transit" ? "py-5" : "py-1.5"
             }`}
           >
-            {visits.length === 0 ? `No plans for Day ${day.dayNumber} yet. + Add a place` : `+ Add a place to Day ${day.dayNumber}`}
+            {/* A day spent getting there is empty on purpose (it says so above): just the way to add a place. */}
+            {visits.length === 0 && day.kind !== "transit" ? `No plans for Day ${day.dayNumber} yet. + Add a place` : `+ Add a place to Day ${day.dayNumber}`}
           </button>
         </div>
       );
@@ -3538,6 +3607,58 @@ function TripPlanningContent({
     [sidebarWidth, clampSidebarWidth]
   );
 
+  // Picking the trip's flight (its card above the days): shown at once, and saved for owners and editors.
+  const handleFlightSelect = (f: FlightRouteResult) => {
+    setSelectedFlight(f);
+    if (tripId && canEditPlan) {
+      const opts = loadedTrip?.flightRoute?.options || [];
+      const fId = (f.id || f.flightNumber || "").trim().replace(/\s+/g, "").toUpperCase();
+      let idx = opts.findIndex((o) => {
+        const oId = (o.id || o.flightNumber || "").trim().replace(/\s+/g, "").toUpperCase();
+        return Boolean(oId && fId && oId === fId);
+      });
+      if (idx < 0) {
+        idx = opts.findIndex(
+          (o) =>
+            o.airline === f.airline &&
+            o.priceUsd === f.priceUsd &&
+            o.segments?.[0]?.origin?.iata === f.segments?.[0]?.origin?.iata
+        );
+      }
+      if (idx >= 0) {
+        const before = selectedFlight ?? loadedTrip?.flightRoute?.flight;
+        void selectTripFlightOption(tripId, idx)
+          .then(() => afterFlightPicked(before, f))
+          .catch(() => {
+            // not saved (the trip changed meanwhile, or offline): the pick still shows for this visit
+          });
+      }
+    }
+  };
+
+  const showItineraryFlights = !communityView && !accessDenied && !loadFailed;
+  const renderFlightLegs = (at: (beforeDayIndex: number) => boolean) => {
+    if (!showItineraryFlights) return null;
+    return placedFlightLegs
+      .map((leg, i) => ({ leg, i }))
+      .filter(({ leg }) => leg.kind !== "out" && at(Math.min(leg.beforeDayIndex ?? dayGroups.length, dayGroups.length)))
+      .map(({ leg, i }) => {
+        const match = sideLegMatches[i];
+        return (
+          <LegFlightCard
+            key={leg.id}
+            leg={leg}
+            match={match}
+            pick={match ? sideLegPicks[match.leg.index] : undefined}
+            onPick={pickSideLeg}
+            homeFlight={homeFlightForMap}
+            active={activeFlightLeg === i}
+            onShowOnMap={() => handleSelectFlightLeg(i)}
+          />
+        );
+      });
+  };
+
   const handleSelectFlightLeg = (index: number) => {
     setPickedFlightLeg(index);
     setSelectedDayFilter(null);
@@ -3582,8 +3703,8 @@ function TripPlanningContent({
 
   return (
     <div
-      // Fills the whole window: the planner has no site nav over it (SiteHeader), its own header has the way back.
-      className={`relative h-dvh bg-ground font-body text-ink flex flex-col overflow-hidden ${
+      // Fills the window below the site's nav bar (SiteHeader, --nav-height tall).
+      className={`relative h-[calc(100dvh-var(--nav-height))] bg-ground font-body text-ink flex flex-col overflow-hidden ${
         isResizingSidebar ? "select-none cursor-col-resize" : ""
       }`}
     >
@@ -3616,11 +3737,14 @@ function TripPlanningContent({
         isLoading={activeLoading}
         tempUnit={activeTempUnit}
         onTempUnitChange={handleTempUnitChange}
-        onBack={handleBack}
         onShare={handleShare}
         onCopy={canCopy ? handleCopy : undefined}
         onMembers={myRole ? () => setIsMembersOpen(true) : undefined}
         onPacking={myRole ? handleViewPacking : undefined}
+        onBudgetPage={myRole ? handleViewBudget : undefined}
+        onTripMenuOpen={warmTripPages}
+        // A shared trip has no dates to put on a calendar (only its members see them).
+        onCalendar={loadedTrip?.detailsHidden ? undefined : handleViewCalendar}
         onStart={tripId && canEditMustVisit && !loadedTrip?.finishedAt ? () => setIsStartOpen(true) : undefined}
         onVersionHistory={canEditMustVisit ? () => setIsVersionHistoryOpen(true) : undefined}
         onImportBooking={tripId && canEditPlan ? () => setIsImportBookingOpen(true) : undefined}
@@ -3657,6 +3781,7 @@ function TripPlanningContent({
         onOpenBudget={toggleBudgetModal}
         budgetOpen={isBudgetOpen}
         onCloseBudget={closeBudget}
+        budgetHref={myRole && tripId ? routes.tripBudget(tripId) : null}
         budgetPanel={
           planBudget ? (
             <>
@@ -3777,7 +3902,7 @@ function TripPlanningContent({
           </div>
 
           {showDetails && (
-            <div className="px-5 py-3 border-b border-border shrink-0">
+            <div className="px-3 sm:px-5 py-3 border-b border-border shrink-0">
               <button
                 onClick={() => {
                   setSelectedId(null);
@@ -3802,7 +3927,7 @@ function TripPlanningContent({
           )}
 
           {!accessDenied && !loadFailed && !communityView && (loadedTrip?.pinnedItems ?? []).some((i) => i.flagged) && (
-            <div className="mx-5 mt-3">
+            <div className="mx-3 sm:mx-5 mt-3">
               <FlaggedPinnedItems
                 items={loadedTrip?.pinnedItems ?? []}
                 canEdit={canEditMustVisit}
@@ -3838,7 +3963,7 @@ function TripPlanningContent({
           )}
 
           {!accessDenied && !loadFailed && (planFailed || (planDatesMismatch && !mismatchDismissed)) && (
-            <div className="mx-5 mt-3">
+            <div className="mx-3 sm:mx-5 mt-3">
               <PlanRetryAlert
                 message={planFailed ? PLAN_GENERATION_FAILED_MESSAGE : PLAN_DATES_MISMATCH_MESSAGE}
                 onRetry={() => void retryPlanGeneration()}
@@ -3853,7 +3978,7 @@ function TripPlanningContent({
 
           {editError && (
             <div
-              className="mx-5 mt-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2.5 text-xs text-red-700 font-medium flex items-start justify-between gap-2 shadow-2xs"
+              className="mx-3 sm:mx-5 mt-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2.5 text-xs text-red-700 font-medium flex items-start justify-between gap-2 shadow-2xs"
               role="alert"
             >
               <div className="flex items-start gap-2 min-w-0">
@@ -3884,7 +4009,7 @@ function TripPlanningContent({
 
           {editWarning && !editError && (
             <div
-              className="mx-5 mt-3 rounded-lg border border-amber/50 bg-amber/10 px-3 py-2.5 text-xs text-amber-800 dark:text-amber font-medium flex items-start justify-between gap-2 shadow-2xs"
+              className="mx-3 sm:mx-5 mt-3 rounded-lg border border-amber/50 bg-amber/10 px-3 py-2.5 text-xs text-amber-800 dark:text-amber font-medium flex items-start justify-between gap-2 shadow-2xs"
               role="status"
             >
               <div className="flex items-start gap-2 min-w-0">
@@ -3922,7 +4047,7 @@ function TripPlanningContent({
             </div>
           )}
 
-          <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 py-4">
+          <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 sm:px-5 py-4">
             {activeLoading ? (
               <div className="space-y-3" aria-label="Loading trip locations">
                 {[0, 1, 2].map((item) => (
@@ -4047,8 +4172,28 @@ function TripPlanningContent({
                   </div>
                 )}
 
+                {/* The flight there, above the first day (with the whole trip showing, or Day 1 picked) */}
+                {showItineraryFlights && (activeDayFilter === null || dayGroups[0]?.dayNumber === activeDayFilter) && (
+                  <MainFlightCard
+                    tripType={loadedTrip?.tripType ?? tripType}
+                    startCityName={loadedTrip?.startingCity}
+                    destinationCityName={loadedTrip?.primaryDestination}
+                    startDate={tripStartDate}
+                    selectedFlight={selectedFlight ?? loadedTrip?.flightRoute?.flight}
+                    flightResponse={loadedTrip?.flightRoute}
+                    bookedFlightConfirmation={bookedFlightConfirmation}
+                    bookedFlights={bookedFlightRows}
+                    onRemoveBooking={tripId && canEditPlan ? (itemId, title) => void removePinned(itemId, title) : undefined}
+                    onFlightSelect={handleFlightSelect}
+                    sideTripFlights={sideTripFlights}
+                    sideLegs={unplacedSideLegs}
+                    sideLegPicks={sideLegPicks}
+                    onSideLegPick={pickSideLeg}
+                  />
+                )}
+
                 {visibleDayGroups.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-border p-8 text-center bg-surface/30 my-4">
+                  <div className="wp-trip-card wp-trip-card--dashed my-4">
                     <p className="text-sm font-semibold text-ink">
                       {selectedDayFilter !== null
                         ? `No itinerary stops for Day ${selectedDayFilter}`
@@ -4070,11 +4215,14 @@ function TripPlanningContent({
                 ) : (
                   visibleDayGroups.map((dayGroup) => {
                     const isFiltered = activeDayFilter === dayGroup.dayNumber;
+                    // Where the day sits in the whole trip, for the flights that come just before it (or after the last).
+                    const dayIndex = dayGroups.findIndex((g) => g.dayNumber === dayGroup.dayNumber);
                     return (
+                      <React.Fragment key={`day-${dayGroup.dayNumber}`}>
+                      {renderFlightLegs((before) => before === dayIndex)}
                       <section
-                        key={`day-${dayGroup.dayNumber}`}
                         id={`plan-day-${dayGroup.dayNumber}`}
-                        className="rounded-xl border border-border/70 bg-surface/30 p-2 space-y-3 scroll-mt-4 min-w-0 overflow-hidden"
+                        className="space-y-3 scroll-mt-4 min-w-0"
                       >
                         {/* Sticky header for each day with increased height, day traversal controls, and weather below title */}
                         <header
@@ -4092,25 +4240,25 @@ function TripPlanningContent({
                           aria-label={`${dayGroup.dayTitle}: ${
                             isFiltered ? "Click to view all days" : "Click to focus Day " + dayGroup.dayNumber
                           }`}
-                          className={`sticky top-0 z-10 bg-panel/95 backdrop-blur-md rounded-xl p-3.5 sm:p-4 border shadow-xs flex flex-col gap-2 min-h-[72px] justify-center transition-all cursor-pointer hover:border-amber/50 w-full min-w-0 overflow-hidden ${
+                          className={`sticky top-0 z-10 bg-surface rounded-(--radius-md) p-3.5 sm:p-4 border flex flex-col gap-2 min-h-[72px] justify-center transition-colors cursor-pointer hover:border-amber w-full min-w-0 overflow-hidden ${
                             dragging && dropAt?.dayNumber === dayGroup.dayNumber && dropAt.index === 0
                               ? "border-amber"
                               : isFiltered
-                                ? "border-amber/60 bg-amber/[0.04] ring-1 ring-amber/20"
-                                : "border-border/80"
+                                ? "border-amber ring-1 ring-amber/30"
+                                : "border-(--color-border-strong)"
                           }`}
                         >
                           <div className="flex items-center justify-between gap-3 min-w-0">
                             <div className="min-w-0 flex items-center gap-2">
                               <div className="min-w-0">
-                                <h2 className="font-display text-sm font-bold text-ink leading-tight truncate">
+                                <h2 className="font-display text-lg font-semibold tracking-tight text-ink leading-tight truncate">
                                   {dayGroup.dayTitle}
                                 </h2>
-                                {dayGroup.dayDate && (
-                                  <p className="text-[11px] text-muted truncate mt-0.5 font-medium">
-                                    {dayGroup.dayDate}
-                                  </p>
-                                )}
+                                {/* The day's date and how many stops it has, on one line under its name */}
+                                <p className="text-[11px] text-muted truncate mt-0.5 font-medium">
+                                  {[dayGroup.dayDate, `${stopCount(dayGroup)} ${stopCount(dayGroup) === 1 ? "stop" : "stops"}`]
+                                    .filter(Boolean).join(" · ")}
+                                </p>
                               </div>
                             </div>
 
@@ -4135,9 +4283,6 @@ function TripPlanningContent({
                               {canEditPlan && tripId && !communityView && dayGroup.kind === "explore" && loadedTrip?.tripType !== "road_trip" && (
                                 <RegenerateDayControl tripId={tripId} day={dayGroup} onPreview={setRegen} />
                               )}
-                              <span className="rounded-full bg-surface px-2.5 py-1 text-[11px] font-semibold text-muted shrink-0 border border-border/50">
-                                {stopCount(dayGroup)} {stopCount(dayGroup) === 1 ? "stop" : "stops"}
-                              </span>
                             </div>
                           </div>
 
@@ -4194,6 +4339,25 @@ function TripPlanningContent({
                           </div>
                         )}
 
+                        {/* The day's flights, as the trip's own page shows them: those that leave before the day's
+                            plans above them (on the day the traveler lands, the flight comes first), the evening's
+                            below. A day spent in the air says so. */}
+                        {dayGroup.kind !== "departure" && (() => {
+                          const flights = (logisticsByDate.get(dayGroup.planDate ?? "") ?? []).filter((i) => i.kind === "flight");
+                          const early = flights.filter((i) => i.when === "start");
+                          const inTheAir = dayGroup.kind === "transit" && dayGroup.locations.length === 0
+                            && !(rawPlanDays.find((d) => d.date === dayGroup.planDate)?.driveMinutes);
+                          if (early.length === 0 && !inTheAir) return null;
+                          return (
+                            <div className="px-1 space-y-2" data-testid="day-flights-before">
+                              {inTheAir && (
+                                <p className="text-xs text-muted">Getting there: nothing is planned until you land.</p>
+                              )}
+                              <div className="relative space-y-2"><LogisticsTimeline items={early} /></div>
+                            </div>
+                          );
+                        })()}
+
                         {/* Activity tiles for this day, with a slot before, between and after them to add a place,
                             and drag and drop to rearrange them (also across days). */}
                         <PersonalPlanDay day={planDateOf(dayGroup.dayNumber)} personal={personal} groupVisits={candidatesFromLocations(dayGroup.locations)} firstNumber={firstPinNumber(mapLocations, planDateOf(dayGroup.dayNumber))}>
@@ -4245,11 +4409,11 @@ function TripPlanningContent({
                                     );
                                   }}
                                   onDrop={dropOnSlot}
-                                  className={`group rounded-2xl border bg-panel hover:border-stone-800 cursor-pointer transition-all shadow-xs p-3.5 sm:p-4 flex flex-col gap-2.5 overflow-hidden ${
+                                  className={`group rounded-(--radius-md) border bg-surface hover:border-amber hover:-translate-y-0.5 hover:shadow-[0_8px_20px_rgb(22_41_31/8%)] motion-reduce:hover:translate-y-0 cursor-pointer transition-all p-3.5 sm:p-4 flex flex-col gap-2.5 overflow-hidden ${
                                     isDragged ? "opacity-40" : ""
                                   } ${
                                     isSelected
-                                      ? "border-stone-900 border-2 shadow-sm"
+                                      ? "border-ink border-2 shadow-sm"
                                       : nearRank(location.id) === 0
                                       ? "border-amber ring-2 ring-amber/40"
                                       : nearRank(location.id) > 0
@@ -4258,7 +4422,7 @@ function TripPlanningContent({
                                         ? PREVIEW_CARD[preview.diffs[location.id]]
                                         : location.placeId && changedIds.has(location.placeId)
                                           ? "border-(--color-success) ring-2 ring-(--color-success)/40"
-                                          : "border-border/80"
+                                          : "border-(--color-border-strong)"
                                   }`}
                                 >
                                   {regen?.dayNumber === location.dayNumber && !preview?.diffs[location.id] && (location.source === "user" || location.source === "pinned") && (
@@ -4389,6 +4553,31 @@ function TripPlanningContent({
                                           {/* What it costs, for someone looking at the trip (planners see it in the budget) */}
                                           {viewOnly && location.estimatedCostUsd != null && <CostBadge visit={location} />}
 
+                                          {/* Log what was spent here (members), and what the group has, like its photos and notes */}
+                                          {isTripMember && groupBudget.budget && location.placeId && !communityView && (
+                                            <span onClick={(event) => event.stopPropagation()} className="inline-flex">
+                                              <LogExpenseButton place={location}
+                                                onLog={(place) => setExpenseEditor({ key: Date.now(), expense: null, preset: presetFromPlace(place) })} />
+                                            </span>
+                                          )}
+                                          {isTripMember && (() => {
+                                            const spent = expensesAt(groupBudget.budget?.expenses, location);
+                                            if (spent.length === 0) return null;
+                                            const total = spent.reduce((sum, e) => sum + e.amountCents, 0);
+                                            return (
+                                              <button type="button" className="wp-tag cursor-pointer"
+                                                title={spent.map((e) => `${e.title}: ${formatCents(e.amountCents)}`).join("\n")}
+                                                aria-label={`${formatCents(total)} spent here, ${spent.length} expense${spent.length === 1 ? "" : "s"}`}
+                                                onClick={(event) => {
+                                                  event.stopPropagation();
+                                                  if (spent.length === 1) setExpenseEditor({ key: Date.now(), expense: spent[0], preset: null });
+                                                  else if (handleViewBudget) handleViewBudget();
+                                                }}>
+                                                {formatCents(total)} spent
+                                              </button>
+                                            );
+                                          })()}
+
                                           {booking ? (
                                             <span className="wp-tag wp-tag--solid" title="A booking you imported: it keeps its day and time">
                                               Booked
@@ -4467,7 +4656,18 @@ function TripPlanningContent({
                           {renderSlot(dayGroup, dayGroup.locations.length)}
                         </div>
                         </PersonalPlanDay>
+                        {dayGroup.kind !== "departure" && (() => {
+                          const late = (logisticsByDate.get(dayGroup.planDate ?? "") ?? [])
+                            .filter((i) => i.kind === "flight" && i.when === "end");
+                          return late.length > 0 ? (
+                            <div className="px-1 mt-2 relative space-y-2" data-testid="day-flights-after">
+                              <LogisticsTimeline items={late} />
+                            </div>
+                          ) : null;
+                        })()}
                       </section>
+                      {dayIndex === dayGroups.length - 1 && renderFlightLegs((before) => before >= dayGroups.length)}
+                      </React.Fragment>
                     );
                   })
                 )}
@@ -4900,30 +5100,9 @@ function TripPlanningContent({
             ) : null}
           </div>
 
-          {/* Nothing to show a visitor here: (no dates) no calendar. */}
-          {!(viewOnly && loadedTrip?.detailsHidden) && (
-          <div className="hidden lg:flex shrink-0 border-t border-border p-4 items-center justify-end gap-3 bg-panel">
-            {/* A shared trip has no dates to put on a calendar (only its members see them). */}
-            {!loadedTrip?.detailsHidden && (
-              <div className="flex items-center gap-2">
-                {myRole && handleViewPacking && (
-                  <button
-                    onClick={handleViewPacking}
-                    className="rounded-lg border border-ink bg-transparent text-ink px-4 py-2 text-xs font-semibold cursor-pointer hover:border-amber hover:text-amber transition-colors"
-                  >
-                    Packing List
-                  </button>
-                )}
-                <button
-                  onClick={handleViewCalendar}
-                  className="rounded-lg bg-ink text-white px-4 py-2 text-xs font-semibold border-0 cursor-pointer hover:bg-amber transition-colors"
-                >
-                  View Calendar
-                </button>
-              </div>
-            )}
-          </div>
-          )}
+          {/* A slim strip under the itinerary, where its buttons used to be (they're in the Trip menu now): the list
+              ends at a line above the window's edge instead of running off it. */}
+          <div className="hidden lg:block shrink-0 h-5 border-t border-border bg-panel" aria-hidden="true" />
         </aside>
 
         {/* Right Map Canvas Area with Overlays */}
@@ -4945,50 +5124,15 @@ function TripPlanningContent({
           preferredAirline={loadedTrip?.preferences?.preferredAirline ?? profile?.preferences?.preferredAirline}
           startDate={tripStartDate}
           endDate={tripEndDate}
-          selectedFlight={selectedFlight ?? loadedTrip?.flightRoute?.flight}
-          flightResponse={loadedTrip?.flightRoute}
-          bookedFlightConfirmation={bookedFlightConfirmation}
-          bookedFlights={bookedFlightRows}
-          onRemoveBooking={tripId && canEditPlan ? (itemId, title) => void removePinned(itemId, title) : undefined}
           sideTripFlights={sideTripFlights}
-          sideLegPicks={sideLegPicks}
-          onSideLegPick={pickSideLeg}
           dayDataReady={dayRouteDataReady}
           flightLegs={flightLegs}
           activeFlightLeg={activeFlightLeg}
-          onFlightSelect={(f) => {
-            setSelectedFlight(f);
-            if (tripId && canEditPlan) {
-              const opts = loadedTrip?.flightRoute?.options || [];
-              const fId = (f.id || f.flightNumber || "").trim().replace(/\s+/g, "").toUpperCase();
-              let idx = opts.findIndex((o) => {
-                const oId = (o.id || o.flightNumber || "").trim().replace(/\s+/g, "").toUpperCase();
-                return Boolean(oId && fId && oId === fId);
-              });
-              if (idx < 0) {
-                idx = opts.findIndex(
-                  (o) =>
-                    o.airline === f.airline &&
-                    o.priceUsd === f.priceUsd &&
-                    o.segments?.[0]?.origin?.iata === f.segments?.[0]?.origin?.iata
-                );
-              }
-              if (idx >= 0) {
-                void selectTripFlightOption(tripId, idx);
-              }
-            }
-          }}
-          saveStatus={viewOnly ? null : currentSaveStatus}
-          onFlushSave={flushPlanSave}
           isLoading={activeLoading}
           selfPosition={locationSharing.position}
           memberLocations={otherMemberLocations}
           renderMap={renderMap}
-          isFlightOpen={isFlightOpen}
-          onToggleFlight={toggleFlightModal}
-          onCloseFlight={() => setIsFlightOpen(false)}
           dayRouteSpan={dayRouteSpan}
-          hideFlights={communityView}
           dayHotelOptions={hotelsEnabled && !communityView ? dayHotelOptions : []}
           dayStartHotel={communityView ? null : dayStartHotel}
           hotel={hotelsEnabled && !communityView ? activeDayHotel : null}
@@ -5016,10 +5160,10 @@ function TripPlanningContent({
                     type="button"
                     onClick={toggleAssistantModal}
                     aria-pressed={assistantOpen}
-                    className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold shadow-md backdrop-blur transition-all cursor-pointer group ${
+                    className={`flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-semibold shadow-md backdrop-blur transition-all cursor-pointer group ${
                       assistantOpen
                         ? "border-amber bg-amber text-white"
-                        : "border-border bg-panel/95 text-ink hover:border-amber/70 hover:bg-panel"
+                        : "border-(--color-border-strong) bg-surface/95 text-ink hover:bg-surface"
                     }`}
                     aria-label={assistantOpen ? "Close the trip assistant" : "Open the trip assistant"}
                   >
@@ -5036,10 +5180,10 @@ function TripPlanningContent({
                   type="button"
                   onClick={toggleAddStopsModal}
                   aria-pressed={isAddStopsOpen}
-                  className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold shadow-md backdrop-blur transition-all cursor-pointer group ${
+                  className={`flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-semibold shadow-md backdrop-blur transition-all cursor-pointer group ${
                     isAddStopsOpen
                       ? "border-amber bg-amber text-white"
-                      : "border-border bg-panel/95 text-ink hover:border-amber/70 hover:bg-panel"
+                      : "border-(--color-border-strong) bg-surface/95 text-ink hover:bg-surface"
                   }`}
                   aria-label={isAddStopsOpen ? "Close additional activities" : "Open additional activities"}
                 >
@@ -5943,6 +6087,27 @@ function TripPlanningContent({
         </Modal>
       )}
 
+      {flightReplan && (
+        <Modal
+          open
+          onClose={() => !replanningForFlight && setFlightReplan(null)}
+          busy={replanningForFlight}
+          title="Plan around your new flight?"
+          description={flightReplan.landsAt ? `It lands ${landingText(flightReplan.landsAt)}.` : undefined}
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setFlightReplan(null)} disabled={replanningForFlight}>Keep my plan</Button>
+              <Button onClick={() => void replanAroundFlight(flightReplan.landsAt)} loading={replanningForFlight}>Plan around it</Button>
+            </>
+          }
+        >
+          <p className="wp-body-sm">
+            Nothing is planned before you land, and the day you land is lighter. Planning the days again replaces the
+            changes you made to the plan.
+          </p>
+        </Modal>
+      )}
+
       {loadedTrip && showCopyDialog && (
         <CopyTripDialog open trip={loadedTrip} onClose={closeCopy} />
       )}
@@ -5995,6 +6160,13 @@ function TripPlanningContent({
 
       <Toast message={conflictToast} onClose={() => setConflictToast(null)} />
 
+      {expenseEditor && groupBudget.budget && firebaseUser && tripId && (
+        <AddExpenseModal key={expenseEditor.key} open onClose={() => setExpenseEditor(null)} tripId={tripId}
+          budget={groupBudget.budget} myUid={firebaseUser.uid} places={placesToLog} tripDays={tripDayCount ?? planDaysState.length}
+          expense={expenseEditor.expense} preset={expenseEditor.preset}
+          onSaved={(message) => { setExpenseNotice(message); groupBudget.reload(); }} />
+      )}
+      <Toast message={expenseNotice} onClose={() => setExpenseNotice(null)} />
       <Modal open={isMembersOpen} onClose={() => setIsMembersOpen(false)} title="Members" size="wide">
         <TripMembersPanel
           tripId={tripId || ""}

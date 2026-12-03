@@ -19,6 +19,7 @@ def calls(monkeypatch):
     repo = account_deletion.users_repo
     monkeypatch.setattr(account_deletion, "_delete_trips", lambda db, uid: log.append("trips"))
     monkeypatch.setattr(account_deletion.invites_repo, "delete_invites_for_user", lambda db, uid: log.append("invites") or 0)
+    monkeypatch.setattr(account_deletion.game_repo, "delete_for_user", lambda db, uid: log.append("game"))
     monkeypatch.setattr(repo, "delete_user_doc", lambda db, uid: log.append("user_doc"))
     monkeypatch.setattr(repo, "delete_username_reservations", lambda db, uid: log.append("username") or ["ryan_s"])
     monkeypatch.setattr(account_deletion, "_delete_auth_user", lambda uid: log.append("auth_user") or True)
@@ -38,7 +39,7 @@ def test_delete_runs_steps_in_order_and_returns_204(calls):
     res = _delete(make_user(auth_time=int(time.time())))
     assert res.status_code == 204
     assert res.content == b""
-    assert calls == ["trips", "invites", "user_doc", "username", "auth_user"]
+    assert calls == ["trips", "invites", "game", "user_doc", "username", "auth_user"]
 
 
 def test_stale_login_is_401_requires_recent_login_and_deletes_nothing(calls):
@@ -142,6 +143,7 @@ def test_auth_user_is_deleted_by_uid_through_the_admin_sdk(calls, monkeypatch):
     monkeypatch.undo()  # the `calls` stubs would hide the real _delete_auth_user
     monkeypatch.setattr(account_deletion, "_delete_trips", lambda db, uid: None)
     monkeypatch.setattr(account_deletion.invites_repo, "delete_invites_for_user", lambda db, uid: 0)
+    monkeypatch.setattr(account_deletion.game_repo, "delete_for_user", lambda db, uid: None)
     monkeypatch.setattr(account_deletion.users_repo, "delete_user_doc", lambda db, uid: None)
     monkeypatch.setattr(account_deletion.users_repo, "delete_username_reservations", lambda db, uid: [])
     monkeypatch.setattr(account_deletion, "init_app", lambda: None)

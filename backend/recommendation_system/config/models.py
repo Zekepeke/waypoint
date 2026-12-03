@@ -111,6 +111,8 @@ class DayConfig(BaseModel):
     wake: ClockMinutes
     sleep: ClockMinutes
     buffer_min: int
+    # After a flight lands: getting off it, through the airport and to the hotel, before the day's first plans.
+    arrival_buffer_min: int = 90
 
 
 class ScheduleConfig(BaseModel):

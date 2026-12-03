@@ -1,0 +1,84 @@
+/* A trip's own pages (Budget, Packing list, Calendar, Weather, the trip album and Wrapped): one look for all of
+   them, from the site's tokens (theme.css). The trip's photo opens each page as the landing page's hero does; its
+   numbers sit in stat tiles; everything else is in cards with the site's strong line. TripPageHero renders the
+   opening. First made for the Budget page (components/budget/budget.css keeps what's only the budget's). */
+
+/* Back to the planner, above the hero. */
+.wp-trip-back { align-self: flex-start; display: inline-flex; align-items: center; gap: 0.375rem; padding: 0; border: 0; background: transparent; color: var(--color-text-secondary); font: var(--font-weight-semibold) var(--font-size-body-sm)/1 var(--font-body); cursor: pointer; text-decoration: none; transition: color var(--duration-hover); }
+.wp-trip-back:hover { color: var(--color-text-primary); }
+.wp-trip-back:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: var(--radius-sm); }
+
+/* The page's column: the same width and gutters on every trip page. */
+.wp-trip-page { width: 100%; max-width: 72rem; margin-inline: auto; padding: 1.5rem 1rem 3rem; display: flex; flex-direction: column; gap: 1.5rem; }
+@media (min-width: 640px) { .wp-trip-page { padding-inline: 1.5rem; } }
+@media (min-width: 768px) { .wp-trip-page { padding: 2rem 2rem 4rem; } }
+.wp-trip-page--wide { max-width: 90rem; }
+.wp-trip-page--narrow { max-width: 56rem; }
+
+/* The page's opening: the trip's photo under a wash, as the landing page's hero. */
+.wp-trip-hero { position: relative; overflow: hidden; border-radius: var(--radius-lg, 1.25rem); border: var(--border-line) solid var(--color-border-strong); background: var(--palette-pine-800); color: var(--color-on-dark, #f8f5ec); isolation: isolate; }
+.wp-trip-hero-photo { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; object-fit: cover; object-position: center 40%; }
+.wp-trip-hero-shade { position: absolute; inset: 0; z-index: -1; background: linear-gradient(100deg, rgba(12, 24, 18, 0.88) 0%, rgba(12, 24, 18, 0.62) 45%, rgba(12, 24, 18, 0.15) 100%); }
+.wp-trip-hero-fallback { position: absolute; inset: 0; z-index: -2; background:
+  radial-gradient(circle at 85% 20%, color-mix(in srgb, var(--palette-sun) 55%, transparent) 0 3.5rem, transparent 3.6rem),
+  linear-gradient(160deg, var(--palette-pine-700), var(--palette-pine-900)); }
+.wp-trip-hero-title { margin: 0; font: var(--font-weight-semibold) clamp(2rem, 4.2vw, 3.25rem)/1.02 var(--font-display); letter-spacing: var(--letter-spacing-tight); text-wrap: balance; }
+.wp-trip-hero .wp-eyebrow { color: var(--palette-sun); }
+.wp-trip-hero-action { flex: none; display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.85rem 1.4rem; border: 0; border-radius: var(--radius-full); background: var(--palette-sun); color: var(--palette-ink); font: var(--font-weight-semibold) var(--font-size-body)/1 var(--font-body); cursor: pointer; box-shadow: 0 8px 22px rgb(0 0 0 / 25%); transition: transform var(--duration-tab) var(--ease-standard), background var(--duration-tab); }
+.wp-trip-hero-action:hover { transform: translateY(-2px); background: var(--palette-sun-100); }
+.wp-trip-hero-action:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+/* Stat tiles: one number each, the way a hero number reads. */
+.wp-stat { display: flex; flex-direction: column; gap: 0.35rem; padding: 1.1rem 1.25rem; border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); transition: transform var(--duration-tab) var(--ease-standard), box-shadow var(--duration-tab); }
+.wp-stat:hover { transform: translateY(-3px); box-shadow: 0 10px 24px rgb(22 41 31 / 8%); }
+.wp-stat-icon { display: inline-flex; align-items: center; justify-content: center; width: 2.25rem; height: 2.25rem; border-radius: var(--radius-full); background: var(--color-accent-subtle); color: var(--color-accent); }
+.wp-stat-value { font: var(--font-weight-semibold) clamp(1.5rem, 2.4vw, 2rem)/1.05 var(--font-display); letter-spacing: var(--letter-spacing-tight); color: var(--color-text-primary); }
+.wp-stat-label { font: var(--font-weight-bold) var(--font-size-label)/1 var(--font-mono); letter-spacing: var(--letter-spacing-label); text-transform: uppercase; color: var(--color-text-secondary); }
+
+/* Cards on the page, as the planner's: a strong line, a soft lift on hover where they do something. */
+.wp-trip-card { border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); padding: 1.25rem 1.35rem; }
+.wp-lift { transition: transform var(--duration-tab) var(--ease-standard), box-shadow var(--duration-tab), border-color var(--duration-tab); }
+.wp-lift:hover { transform: translateY(-2px); box-shadow: 0 8px 20px rgb(22 41 31 / 8%); border-color: var(--color-accent); }
+
+/* The hero's padding, and a shorter one for pages whose tools need the room (the calendar). */
+.wp-trip-hero { padding: 2rem 1.5rem; }
+@media (min-width: 640px) { .wp-trip-hero { padding: 2.5rem 2.5rem; } }
+.wp-trip-hero--compact { padding: 1.5rem 1.5rem; }
+@media (min-width: 640px) { .wp-trip-hero--compact { padding: 1.75rem 2rem; } }
+.wp-trip-hero--compact .wp-trip-hero-title { font-size: clamp(1.6rem, 3vw, 2.4rem); }
+.wp-trip-hero-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-top: 1rem; font-size: var(--font-size-body-sm); opacity: 0.92; }
+/* Secondary actions on the photo: outlined in the light text color. */
+.wp-trip-hero-ghost { flex: none; display: inline-flex; align-items: center; gap: 0.5rem; min-height: var(--control-height-sm); padding: 0 1.1rem; border: var(--border-line) solid color-mix(in srgb, var(--color-on-dark, #f8f5ec) 55%, transparent); border-radius: var(--radius-full); background: color-mix(in srgb, var(--color-on-dark, #f8f5ec) 8%, transparent); color: var(--color-on-dark, #f8f5ec); font: var(--font-weight-semibold) var(--font-size-body-sm)/1 var(--font-body); cursor: pointer; backdrop-filter: blur(6px); transition: background var(--duration-tab); }
+.wp-trip-hero-ghost:hover { background: color-mix(in srgb, var(--color-on-dark, #f8f5ec) 18%, transparent); }
+.wp-trip-hero-ghost:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.wp-trip-hero-ghost:disabled { opacity: 0.6; cursor: progress; }
+/* A live dot (others' changes arrive as they happen). */
+.wp-live { display: inline-flex; align-items: center; gap: 0.4rem; font: var(--font-weight-bold) var(--font-size-label)/1 var(--font-mono); letter-spacing: var(--letter-spacing-label); text-transform: uppercase; }
+.wp-live::before { content: ""; width: 0.5rem; height: 0.5rem; border-radius: var(--radius-full); background: var(--palette-sun); box-shadow: 0 0 0 3px color-mix(in srgb, var(--palette-sun) 30%, transparent); }
+
+/* People: a stack of initials, each member in their own tone (components/budget/visuals.tsx). */
+.bg-avatar { display: inline-flex; flex: none; align-items: center; justify-content: center; border-radius: var(--radius-full); color: var(--palette-paper-light); font: var(--font-weight-bold) 0.8rem/1 var(--font-body); border: 2px solid var(--color-surface); text-transform: uppercase; }
+.bg-avatars { display: flex; }
+.bg-avatars > * + * { margin-left: -0.6rem; }
+
+/* A bar of the page's tools under the hero (the calendar's views and dates). */
+.wp-trip-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
+
+/* A card's line, corners and paper without its padding, for cards that set their own (Tailwind's p-* utilities sit
+   in a layer, so .wp-trip-card's padding would win over them). */
+.wp-trip-surface { border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); }
+
+/* Card headings: an eyebrow-sized label over a display title. */
+.wp-trip-card-title { margin: 0; font: var(--font-weight-semibold) 1.25rem/1.15 var(--font-display); letter-spacing: -0.015em; color: var(--color-text-primary); }
+.wp-trip-card--dashed { border-style: dashed; text-align: center; padding-block: 2.5rem; display: flex; flex-direction: column; align-items: center; gap: 0.75rem; }
+.wp-trip-card--flush { padding: 0; overflow: hidden; }
+
+/* Loading placeholders in the cards' shape. */
+.wp-trip-skeleton { border: var(--border-line) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); animation: wp-trip-pulse 1.4s ease-in-out infinite; }
+@keyframes wp-trip-pulse { 50% { opacity: 0.55; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .wp-stat, .wp-lift { transition: none; }
+  .wp-stat:hover, .wp-lift:hover { transform: none; }
+  .wp-trip-skeleton { animation: none; }
+}

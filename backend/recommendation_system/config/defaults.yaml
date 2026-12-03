@@ -78,6 +78,7 @@ day:
   wake: "07:00"
   sleep: "23:00"
   buffer_min: 15               # breathing room between consecutive stops
+  arrival_buffer_min: 90       # after a flight lands: off the plane, through the airport, to the hotel
 
 schedule:
   max_wait_min: 60             # wait at most this long for a place to open before moving it later in the day

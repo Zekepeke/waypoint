@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AirportLocation, FlightRouteResult, SideTripLeg } from "@/lib/api";
 import { nearestKnownAirport } from "@/lib/cityCoords";
-import { airportPoint, attachAirports, buildFlightLegs, placeFlightLegs } from "./flightLegs";
+import { airportPoint, attachAirports, buildFlightLegs, matchSideLeg, placeFlightLegs, type FlightLegView } from "./flightLegs";
 
 const pairs = (legs: ReturnType<typeof buildFlightLegs>) => legs.map((l) => `${l.from.split(",")[0]}>${l.to.split(",")[0]}`);
 
@@ -80,5 +80,28 @@ describe("nearestKnownAirport", () => {
     expect(nearestKnownAirport({ lat: 41.3879, lng: 2.1699 })?.code).toBe("BCN"); // central Barcelona
     expect(nearestKnownAirport({ lat: 41.8781, lng: -87.6298 })?.code).toBe("ORD"); // downtown Chicago
     expect(nearestKnownAirport({ lat: 0, lng: -150 })).toBeNull(); // the middle of the Pacific
+  });
+});
+
+describe("matchSideLeg", () => {
+  const side = (index: number, origin: string, destination: string, kind = "one_way") =>
+    ({ index, kind, origin, destination, departDate: "2026-06-03", hasFlight: true }) as SideTripLeg;
+  const between = (from: string, to: string) =>
+    ({ id: `${from}>${to}`, from, to, kind: "between", label: `Flight ${from} → ${to}` }) as FlightLegView;
+
+  it("finds the flight that flies a leg between destinations, by its cities", () => {
+    const legs = [side(0, "Madrid, Spain", "Paris, France"), side(1, "Paris, France", "Rome, Italy")];
+    expect(matchSideLeg(between("Paris", "Rome"), legs)).toEqual({ leg: legs[1], reversed: false });
+  });
+
+  it("matches a round trip's way back, reversed", () => {
+    const legs = [side(0, "Madrid", "Paris", "round_trip")];
+    expect(matchSideLeg(between("Paris", "Madrid"), legs)).toEqual({ leg: legs[0], reversed: true });
+  });
+
+  it("matches nothing for the flights to and from home, or a leg with no flight", () => {
+    const legs = [side(0, "Madrid", "Paris")];
+    expect(matchSideLeg({ ...between("Chicago", "Madrid"), kind: "out" }, legs)).toBeNull();
+    expect(matchSideLeg(between("Paris", "Madrid"), legs)).toBeNull(); // one way: no way back on it
   });
 });

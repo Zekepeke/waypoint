@@ -20,14 +20,6 @@ def trip_hotel(trip: TripOut) -> Optional[HotelOption]:
     return trip.hotel_options.hotel
 
 
-def hotel_stay_usd(trip: TripOut) -> float:
-    """The trip's hotel for the whole stay, as the trip page's budget tracker adds it to the plan's estimate: only on
-    a single-destination trip (a trip that sleeps in several places is priced per stay there, which isn't saved)."""
-    hotel = trip_hotel(trip)
-    single = trip.trip_type == "destination" and len(trip.stops) <= 1 and not trip.additional_stops
-    return float(hotel.total_price_usd) if hotel is not None and single and hotel.total_price_usd > 0 else 0.0
-
-
 def hotel_point(hotel: HotelOption) -> Optional[LatLng]:
     return LatLng(hotel.location.latitude, hotel.location.longitude) if hotel.location else None
 
@@ -82,5 +74,6 @@ def hotel_view(trip: TripOut) -> Facts:
         "booking_url": hotel.booking_url,
         "source": hotel.provider,
         "other_options": [_option(o) for o in options.options if o.id != hotel.id][:MAX_OPTIONS] or None,
-        "note": "Hotel prices are for the stay, not counted in the trip's budget figures.",
+        "note": ("Hotel prices are for one room for the stay. The trip's budget figures count each traveler's share of "
+                 "their room."),
     })

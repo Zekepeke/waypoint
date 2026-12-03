@@ -208,9 +208,9 @@ stops) the traveler wants no matter what, sent as `mustVisit: [{placeId, name}]`
   day that drives past it, see it in the starting city on day 1, or on arrival. Anything still impossible
   (closed the whole time) is reported in `warnings`. `Activity.mustVisit` marks them in the plan.
 
-**Budget** (`budget/`, story 14). `preferences.budgetUsd` is what one traveler means to spend on getting there,
-food and activities (hotels aren't planned yet, so they're never counted). Open data has no prices, so every cost
-is an estimate (all numbers in `defaults.yaml` → `budget:`):
+**Budget** (`budget/`, stories 14 and S3-6). `preferences.budgetUsd` is what each traveler means to spend on getting
+there, their share of a room, food and activities. Open data has no prices, so costs are estimates (all numbers in
+`defaults.yaml` → `budget:`) until the trip has real fares and hotel prices:
 - *Places:* OSM's `fee=no` is free and a `charge` tag ("15 EUR") is used as listed; otherwise a typical price for
   the kind of place: what its Wikipedia description says it is first (`free_kinds`: fountains, arches, squares and
   monuments are free however famous; `paid_kinds`: a "museum" charges), then `type_prices` / `activity_prices`,
@@ -221,6 +221,19 @@ is an estimate (all numbers in `defaults.yaml` → `budget:`):
 - *Getting there:* destination trips fly from `departure` (the trip's departure city, one cached place lookup run
   alongside the search): a round-trip fare from the great-circle distance, or train/bus/car under
   `flight_min_km`; plus `local_transit_per_day`. Road trips pay `fuel_usd_per_km` for the whole drive.
+- *Places to stay* (`lodging.py`): a mid-range room's night there (`lodging_per_night_usd` × the price index) over
+  the plan's nights, or the trip's picked hotels when they're priced (`realRoomStayUsd`, nights without a price
+  still estimated). A hotel's price is for one room, so each traveler pays every room over the travelers
+  (`travelers` and `rooms` on the request, from the trip's members and how they share rooms,
+  `app/services/rooms.py`). Counted in the total, so fitting sees it (but can't change it).
+- *Real fares:* the trip's flight fare (`realFlightCostUsd`) and its side-trip legs' fares
+  (`realSideTripFaresUsd`, the estimate's share for legs without one) replace the distance estimates. Fares in another
+  currency are converted (`pricing.to_usd`), never taken for dollars.
+- *One total everywhere:* `api/service.current_budget(latest, days, live)` prices the stored plan with what the trip
+  has picked since it was planned (`LiveCosts`, from `app/services/trip_costs.live_costs`: fares, hotels, travelers,
+  rooms), moving the cheapest-plan figure with them. `GET /plan`, plan edits, the trip card's `costUsd` (stored again
+  whenever a flight, hotel or the rooms change) and the trip assistant all use it. `app/services/trip_costs.estimate`
+  adds it up for the group and each member for the Budget page (`GET /trips/{id}/cost-estimate`, `/budget`).
 - *Fitting:* the budget is a limit only: under it the plan is exactly the no-budget plan. Over it, the plan is
   made again with expensive places scoring lower (`fit_strengths`, tiny steps first so the first plan that fits
   is the least changed; tens of ms per pass, no API calls). Must-visits and the trip's headline sights (its best
@@ -256,7 +269,7 @@ creation form in edit mode for it), then the client generates again:
 | `places/` | `PlacesClient` interface and the open-data implementation: Geoapify (OSM), Wikipedia/Wikidata, Mapbox, TomTom (opening hours), and the OSM opening-hours parser and writer. |
 | `search/` | `destination.py` (bubble grid over the city) and `road_trip.py` (a corridor along the whole route + bubbles at stopping spots). |
 | `scoring/` | `components.py` (each 0-1 signal), `scorer.py` (combine + status + rank), `reasons.py`, `selection.py` (top N with variety; `limit_categories`: only famous places of worship, about one per 3 days, world-famous ones always). |
-| `budget/` | `pricing.py` (each place's cost), `transport.py` (flight or fuel), `fit.py` (steering toward cheaper places), `summary.py` (the total against the budget). |
+| `budget/` | `pricing.py` (each place's cost), `transport.py` (flight or fuel), `lodging.py` (a room's share, real fares and hotel prices), `fit.py` (steering toward cheaper places), `summary.py` (the total against the budget). |
 | `scheduling/` | `stay.py` (days at a place), `regions.py` (one section per day, built around its pillar), `road_trip.py` (road-trip day split and driving days), `day_clock.py` (timeline + meals). |
 | `schemas/` | API bodies and Firestore shapes (camelCase). |
 | `storage/` | `repository.py`: the only code that touches Firestore. |

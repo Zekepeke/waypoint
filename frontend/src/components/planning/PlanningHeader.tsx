@@ -3,8 +3,7 @@
 import Icon from "@/components/Icon";
 import React from "react";
 import EditableTripTitle from "@/components/EditableTripTitle";
-import Link from "next/link";
-import LocationSharingToggle from "./LocationSharingToggle";
+import TripActionsMenu from "./TripActionsMenu";
 import ViewingNow, { type Viewer } from "./ViewingNow";
 import type { LocationSharingStatus } from "@/lib/useLocationSharing";
 import type { DayNavItem } from "./DayNavigationRow";
@@ -36,9 +35,14 @@ export interface PlanningHeaderProps {
   onCopy?: () => void;
   /** Opens the members panel. Omitted for anyone who isn't a member of the trip. */
   onMembers?: () => void;
-  /** Opens the trip's packing list. Omitted for anyone who isn't a member. Shown below lg, where the sidebar's own
-   * Packing List button (beside View Calendar) is hidden. */
+  /** Opens the trip's packing list (in the Trip menu). Omitted for anyone who isn't a member. */
   onPacking?: () => void;
+  /** Opens the trip's Budget page (in the Trip menu). Omitted for anyone who isn't a member. */
+  onBudgetPage?: () => void;
+  /** Opens the trip's calendar (in the Trip menu). Omitted when the trip has no dates to show (a shared trip). */
+  onCalendar?: () => void;
+  /** The Trip menu is opening (or pointed at): start loading the pages it links to. */
+  onTripMenuOpen?: () => void;
   /** Start the trip (owners and editors, Story 5): it opens day by day, with its photo album, from then on. */
   onStart?: () => void;
   /** Opens the trip's version history. Omitted for anyone who can't restore a version (only owners and editors can). */
@@ -74,6 +78,8 @@ export interface PlanningHeaderProps {
   budgetOpen?: boolean;
   /** The breakdown shown in that dropdown (the planning page builds it: it holds the trip's flights and hotels). */
   budgetPanel?: React.ReactNode;
+  /** The trip's Budget page (group total, expenses, settling up), linked under the breakdown for members. */
+  budgetHref?: string | null;
   /** Close the breakdown: a click outside it, or Escape. */
   onCloseBudget?: () => void;
   /** Leave out how many travelers are on it (and the cost per person): a community trip opened from Browse Trips. */
@@ -122,6 +128,9 @@ export default function PlanningHeader({
   onCopy,
   onMembers,
   onPacking,
+  onBudgetPage,
+  onCalendar,
+  onTripMenuOpen,
   onStart,
   onVersionHistory,
   onImportBooking,
@@ -142,12 +151,14 @@ export default function PlanningHeader({
   onOpenBudget,
   budgetOpen = false,
   budgetPanel,
+  budgetHref,
   onCloseBudget,
   hideTravelers = false,
 }: PlanningHeaderProps) {
   const tripTypeLabel = tripType === "destination" ? "Destination Trip" : "Road Trip";
   const dateRangeStr = formatDateRangeLabel(startDate, endDate);
-  const travelerCount = members && members.length > 0 ? members.length : 4;
+  // Who's on the trip; the plan's budget counts them too (it's per traveler, a room's price split among its people).
+  const travelerCount = members && members.length > 0 ? members.length : Math.max(1, budgetSummary?.travelers ?? 1);
   const travelersLabel = hideTravelers ? "" : `${travelerCount} traveler${travelerCount > 1 ? "s" : ""}`;
   const subtitleLabel = [dateRangeStr, travelersLabel].filter(Boolean).join(" · ");
 
@@ -190,8 +201,8 @@ export default function PlanningHeader({
     // relative z-40: the budget dropdown hangs below the header, over the map and its pills.
     <header className="relative shrink-0 border-b border-border bg-panel flex flex-col z-40">
       {/* Row 1: Trip Title, Subtitle, Date Picker, Member Avatars, Share Button */}
-      <div className="min-h-16 py-2 px-3 sm:px-6 lg:px-8 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        {/* Left: back to My Trips (the planner has no site nav over it), then the title and subtitle */}
+      <div className="pt-5 pb-1.5 px-3 sm:px-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        {/* Left: a way back (when given; the site's nav is above the planner), then the title and subtitle */}
         <div className="min-w-[min(100%,14rem)] flex-1 basis-56 flex items-center gap-3">
           {onBack && (
             <button
@@ -207,24 +218,28 @@ export default function PlanningHeader({
               </svg>
             </button>
           )}
+          {/* A page header in two lines, as the trip's other pages open: what the trip is, when and who (one small
+              label line), then its name in the display face with the viewer's role beside it. */}
           <div className="min-w-0 flex-1">
-          <EditableTripTitle title={tripTitle || "Waypoint"} canEdit={canEditTitle} onRename={onRenameTrip} />
-          <p className="text-xs text-muted font-medium mt-0.5 truncate">
-            {subtitleLabel}
-            {tripTypeLabel && (
-              <span className="ml-2 inline-flex items-center rounded-md bg-amber/10 text-amber border border-amber/25 px-1.5 py-0.2 text-[10px] font-semibold">
-                {tripTypeLabel}
-              </span>
-            )}
+          <p className="wp-eyebrow leading-none truncate">
+            {[tripTypeLabel, subtitleLabel].filter(Boolean).join(" · ")}
+          </p>
+          <div className="mt-1.5 flex min-w-0 items-center gap-2.5">
+            <EditableTripTitle
+              title={tripTitle || "Waypoint"}
+              canEdit={canEditTitle}
+              onRename={onRenameTrip}
+              textClassName="font-display text-2xl sm:text-[1.75rem] font-semibold tracking-tight leading-none"
+            />
             {role && (
               <span
-                className={`ml-1.5 align-middle ${role === "owner" ? "wp-tag wp-tag--solid" : "wp-tag"}`}
-                style={{ fontSize: "0.6875rem", lineHeight: 1, padding: "0.125rem var(--space-2)" }}
+                className={`shrink-0 ${role === "owner" ? "wp-tag wp-tag--solid" : "wp-tag"}`}
+                style={{ fontSize: "0.6875rem", lineHeight: 1, padding: "0.25rem var(--space-2)" }}
               >
                 {role === "owner" ? "Owner" : "Editor"}
               </span>
             )}
-          </p>
+          </div>
           </div>
         </div>
 
@@ -249,10 +264,10 @@ export default function PlanningHeader({
               onClick={onOpenBudget}
               aria-expanded={showBudgetPanel}
               aria-haspopup="dialog"
-              className={`flex items-center gap-2 px-4 py-1.5 rounded-full border transition-all cursor-pointer shadow-xs group ${
+              className={`flex items-center gap-2 px-4 min-h-(--control-height-sm) rounded-full border transition-all cursor-pointer group ${
                 showBudgetPanel
-                  ? "border-amber bg-surface"
-                  : "border-border/80 bg-surface/80 hover:bg-surface hover:border-amber/50"
+                  ? "border-amber bg-surface ring-2 ring-amber/20"
+                  : "border-(--color-border-strong) bg-transparent hover:bg-surface"
               }`}
               title={showBudgetPanel ? "Hide the budget breakdown" : "Click to view full trip budget breakdown"}
               aria-label={showBudgetPanel ? "Hide budget breakdown" : "View budget breakdown"}
@@ -262,6 +277,7 @@ export default function PlanningHeader({
                 <path d="M3 5v14a2 2 0 0 0 2 2h16v-5" />
                 <path d="M18 12a2 2 0 0 0 0 4h4v-4Z" />
               </svg>
+              {/* Per traveler, like the budget itself (their share of a room included); the group's total beside it. */}
               <span className="text-xs sm:text-sm font-semibold text-ink">
                 {budgetSummary.budgetUsd != null ? (
                   <>
@@ -275,10 +291,11 @@ export default function PlanningHeader({
                     ${Math.round(totalUsd ?? budgetSummary.totalUsd).toLocaleString()}
                   </>
                 )}
+                {travelerCount > 1 && <span className="text-muted font-normal"> each</span>}
               </span>
               {!hideTravelers && travelerCount > 1 && (
                 <span className="text-[10px] text-muted font-normal hidden lg:inline">
-                  (${Math.round((totalUsd ?? budgetSummary.totalUsd) / travelerCount).toLocaleString()}/person)
+                  (${Math.round((totalUsd ?? budgetSummary.totalUsd) * travelerCount).toLocaleString()} for the group)
                 </span>
               )}
               <svg
@@ -303,100 +320,52 @@ export default function PlanningHeader({
                 className="absolute top-full left-1/2 -translate-x-1/2 mt-2 z-50 w-[420px] max-w-[calc(100vw-2rem)] max-h-[min(78vh,calc(100vh-9rem))] flex flex-col bg-panel border border-border rounded-2xl shadow-xl overflow-hidden wp-dropdown-in"
               >
                 {budgetPanel}
+                {budgetHref && (
+                  <a href={budgetHref}
+                    className="shrink-0 border-t border-border px-4 py-3 text-sm font-semibold text-amber hover:bg-surface flex items-center justify-between">
+                    <span>Open group budget: expenses, splits and paying back</span>
+                    <span aria-hidden="true">→</span>
+                  </a>
+                )}
               </div>
             )}
             </div>
           )}
         </div>
 
-        {/* Center/Right: Share & Controls */}
-        <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-3 [&>*]:whitespace-nowrap">
+        {/* Right: who else is here, the Trip menu (the trip's pages and planning tools), Share, then Start trip */}
+        <div className="flex flex-wrap items-center justify-end gap-2 [&>*]:whitespace-nowrap">
           <ViewingNow viewers={viewers} />
 
-          {locationSharing && (
-            <LocationSharingToggle
-              enabled={locationSharing.enabled}
-              status={locationSharing.status}
-              onToggle={locationSharing.onToggle}
-            />
-          )}
-
-          {regenerateHref && (
-            <Link
-              href={regenerateHref}
-              className="hidden md:inline-flex rounded-full border border-amber bg-amber/10 px-4 py-1.5 text-xs sm:text-sm font-semibold text-amber hover:bg-amber hover:text-white transition-colors items-center gap-1.5 shadow-2xs"
-              title="Change trip style/pace and regenerate"
-            >
-              <span>Regenerate</span>
-            </Link>
-          )}
-
-          {onVersionHistory && (
-            <button
-              type="button"
-              onClick={onVersionHistory}
-              className="rounded-full border border-stone-800 bg-transparent px-4 py-1.5 text-xs sm:text-sm font-semibold text-stone-900 hover:border-amber hover:text-amber transition-colors cursor-pointer shadow-2xs"
-            >
-              Version history
-            </button>
-          )}
-
-          {onImportBooking && (
-            <button
-              type="button"
-              onClick={onImportBooking}
-              className="rounded-full border border-stone-800 bg-transparent px-4 py-1.5 text-xs sm:text-sm font-semibold text-stone-900 hover:border-amber hover:text-amber transition-colors cursor-pointer shadow-2xs"
-            >
-              Import booking
-            </button>
-          )}
-
-          {onMembers && (
-            <button
-              type="button"
-              onClick={onMembers}
-              className="rounded-full border border-stone-800 bg-transparent px-4 py-1.5 text-xs sm:text-sm font-semibold text-stone-900 hover:border-amber hover:text-amber transition-colors cursor-pointer shadow-2xs"
-            >
-              Members
-            </button>
-          )}
-
-          {onPacking && (
-            <button
-              type="button"
-              onClick={onPacking}
-              className="lg:hidden rounded-full border border-stone-800 bg-transparent px-4 py-1.5 text-xs sm:text-sm font-semibold text-stone-900 hover:border-amber hover:text-amber transition-colors cursor-pointer shadow-2xs"
-            >
-              Packing
-            </button>
-          )}
+          <TripActionsMenu
+            pages={[
+              { label: "Calendar", hint: "Every day of the plan on a calendar", onSelect: onCalendar },
+              { label: "Packing list", hint: "What the group is bringing", onSelect: onPacking },
+              { label: "Group budget", hint: "Expenses, splits and paying back", onSelect: onBudgetPage },
+            ]}
+            actions={[
+              { label: "Members", hint: "Who's on the trip", onSelect: onMembers },
+              { label: "Version history", hint: "See and restore earlier versions", onSelect: onVersionHistory },
+              { label: "Import booking", hint: "Read a confirmation into the plan", onSelect: onImportBooking },
+              { label: "Regenerate", hint: "Change the trip's style or pace and plan it again", href: regenerateHref },
+            ]}
+            locationSharing={locationSharing}
+            onOpen={onTripMenuOpen}
+          />
 
           {onCopy && (
-            <button
-              type="button"
-              onClick={onCopy}
-              className="rounded-full border border-stone-800 bg-transparent px-4 py-1.5 text-xs sm:text-sm font-semibold text-stone-900 hover:border-amber hover:text-amber transition-colors cursor-pointer shadow-2xs"
-            >
+            <button type="button" onClick={onCopy} className="wp-button wp-button--secondary wp-button--sm">
               Copy to My Trips
             </button>
           )}
 
-          {/* Share Button */}
-          <button
-            type="button"
-            onClick={onShare}
-            className="rounded-full border border-stone-800 bg-transparent px-4 py-1.5 text-xs sm:text-sm font-semibold text-stone-900 hover:border-amber hover:text-amber transition-colors cursor-pointer shadow-2xs"
-          >
+          <button type="button" onClick={onShare} className="wp-button wp-button--secondary wp-button--sm">
             Share
           </button>
 
           {/* Start trip: the next step once the plan's ready, last in the row (the far right) */}
           {onStart && (
-            <button
-              type="button"
-              onClick={onStart}
-              className="rounded-full border border-stone-800 bg-stone-900 px-4 py-1.5 text-xs sm:text-sm font-semibold text-white hover:bg-amber hover:border-amber transition-colors cursor-pointer shadow-2xs"
-            >
+            <button type="button" onClick={onStart} className="wp-button wp-button--primary wp-button--sm">
               Start trip
             </button>
           )}
@@ -406,14 +375,14 @@ export default function PlanningHeader({
       {/* Row 2: Top Bar Horizontal Day Navigation Bar. Fixed height: if picking a day changed it, the map below would
           resize, and each resize blanks the map until it redraws (the day-switch flicker). */}
       {dayItems && dayItems.length > 0 && (
-        <div className="w-full h-10 shrink-0 border-t border-border/60 px-4 md:px-6 flex items-center gap-6 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden scroll-smooth select-none bg-panel">
+        <div className="w-full h-10 shrink-0 px-3 sm:px-5 flex items-center gap-6 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden scroll-smooth select-none bg-panel">
           <button
             type="button"
             onClick={() => onSelectDay?.(null)}
             className={`text-xs uppercase tracking-wider font-mono transition-colors shrink-0 cursor-pointer border-b-2 pb-0.5 ${
               selectedDay === null && activeFlightLeg === null
-                ? "text-stone-900 font-bold border-stone-900"
-                : "text-stone-400 font-medium hover:text-stone-700 border-transparent"
+                ? "text-ink font-bold border-(--color-highlight)"
+                : "text-muted font-medium hover:text-ink border-transparent"
             }`}
           >
             All Days
@@ -435,8 +404,8 @@ export default function PlanningHeader({
                   aria-pressed={isFlightActive}
                   className={`text-xs uppercase tracking-wider font-mono transition-colors shrink-0 cursor-pointer flex items-center gap-1.5 border-b-2 pb-0.5 ${
                     isFlightActive
-                      ? "text-stone-900 font-bold border-stone-900"
-                      : "text-stone-400 font-medium hover:text-stone-700 border-transparent"
+                      ? "text-ink font-bold border-(--color-highlight)"
+                      : "text-muted font-medium hover:text-ink border-transparent"
                   }`}
                 >
                   <Icon name="plane" size={14} />
@@ -459,15 +428,15 @@ export default function PlanningHeader({
                 onClick={() => onSelectDay?.(isActive ? null : item.dayNumber)}
                 className={`text-xs tracking-wide transition-colors shrink-0 cursor-pointer flex items-baseline gap-1.5 border-b-2 pb-0.5 ${
                   isActive
-                    ? "text-stone-900 font-bold border-stone-900"
-                    : "text-stone-400 font-medium hover:text-stone-700 border-transparent"
+                    ? "text-ink font-bold border-(--color-highlight)"
+                    : "text-muted font-medium hover:text-ink border-transparent"
                 }`}
               >
                 <span className="font-mono text-[11px] uppercase tracking-wider">
                   DAY {item.dayNumber}
                 </span>
                 {destinationLabel && (
-                  <span className={isActive ? "text-stone-900 font-bold" : "text-stone-500 font-normal"}>
+                  <span className={isActive ? "text-ink font-bold" : "font-normal"}>
                     {destinationLabel}
                   </span>
                 )}

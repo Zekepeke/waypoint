@@ -131,3 +131,24 @@ export function attachAirports(
     return leg;
   });
 }
+
+/** The additional-destination flight that flies a leg: straight (`reversed` false) or as a round trip's way back. */
+export interface SideLegMatch {
+  leg: SideTripLeg;
+  reversed: boolean;
+}
+
+/**
+ * Which of the additional destinations' flights flies this leg between destinations, by its two cities (as
+ * attachAirports matches them): one from `from` to `to`, else a round trip from `to` to `from` coming back.
+ */
+export function matchSideLeg(leg: FlightLegView, sideLegs?: readonly SideTripLeg[] | null): SideLegMatch | null {
+  if (leg.kind !== "between") return null;
+  const legs = sideLegs ?? [];
+  const straight = legs.find((s) => sameCity(s.origin, leg.from) && sameCity(s.destination, leg.to));
+  if (straight) return { leg: straight, reversed: false };
+  const back = legs.find(
+    (s) => s.kind === "round_trip" && sameCity(s.origin, leg.to) && sameCity(s.destination, leg.from),
+  );
+  return back ? { leg: back, reversed: true } : null;
+}

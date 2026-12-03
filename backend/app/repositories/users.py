@@ -124,6 +124,7 @@ def _update_in_transaction(
     *,
     new_username: Optional[str],
     preferences: Optional[dict[str, Any]],
+    payment_handles: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     user_snap = user_ref.get(transaction=transaction)
     if not user_snap.exists:
@@ -153,6 +154,8 @@ def _update_in_transaction(
 
     if preferences is not None:
         updates["preferences"] = preferences
+    if payment_handles is not None:
+        updates["paymentHandles"] = payment_handles
 
     if updates:
         transaction.update(user_ref, updates)
@@ -167,6 +170,7 @@ def update_user(
     uid: str,
     username: Optional[str] = None,
     preferences: Optional[dict[str, Any]] = None,
+    payment_handles: Optional[dict[str, Any]] = None,
 ) -> UserOut:
     try:
         updated = _update_in_transaction(
@@ -175,6 +179,7 @@ def update_user(
             db.collection(USERNAMES),
             new_username=username,
             preferences=preferences,
+            payment_handles=payment_handles,
         )
     except ValueError as exc:
         if isinstance(exc.__cause__, gcp_exceptions.Aborted):

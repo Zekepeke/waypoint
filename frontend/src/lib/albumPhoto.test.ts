@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { albumPlaces, dayOfTrip, nearestPlace } from "@/lib/albumPhoto";
-import type { PlanDay, PlanStop } from "@/lib/api";
+import type { TripLocation } from "@/components/planning/types";
+import type { AlbumPhoto, JournalEntry, PlanDay, PlanStop } from "@/lib/api";
 
 const TRIP = { startDate: "2026-06-01", endDate: "2026-06-05" };
 
@@ -61,11 +62,11 @@ describe("filling in a photo's day and place", () => {
       { id: "p2", day: 2, location: { name: "Belém Tower", placeId: "belem" }, caption: "Tower evening" },
       { id: "p3", day: 1, location: { name: "São Jorge Castle", placeId: "castle" }, caption: "Castle view" },
       { id: "p4", day: null, location: { name: "belém tower", placeId: null }, caption: "Loose match" },
-    ] as any;
+    ] as unknown as AlbumPhoto[];
 
-    const belemLocDay1 = { id: "l1", name: "Belém Tower", placeId: "belem", dayNumber: 1 } as any;
-    const belemLocDay2 = { id: "l2", name: "Belém Tower", placeId: "belem", dayNumber: 2 } as any;
-    const castleLoc = { id: "l3", name: "São Jorge Castle", placeId: "castle", dayNumber: 1 } as any;
+    const belemLocDay1 = { id: "l1", name: "Belém Tower", placeId: "belem", dayNumber: 1 } as unknown as TripLocation;
+    const belemLocDay2 = { id: "l2", name: "Belém Tower", placeId: "belem", dayNumber: 2 } as unknown as TripLocation;
+    const castleLoc = { id: "l3", name: "São Jorge Castle", placeId: "castle", dayNumber: 1 } as unknown as TripLocation;
 
     expect(photosForLocation(photos, belemLocDay1).map((p) => p.id)).toEqual(["p1", "p2", "p4"]);
     expect(photosForLocation(photos, belemLocDay2).map((p) => p.id)).toEqual(["p1", "p2", "p4"]);
@@ -77,10 +78,10 @@ describe("filling in a photo's day and place", () => {
     const entries = [
       { id: "e1", day: 1, location: { name: "Belém Tower", placeId: "belem" }, text: "Loved the climb", createdByUsername: "ana" },
       { id: "e2", day: 2, location: { name: "São Jorge Castle", placeId: "castle" }, text: "Peacocks everywhere", createdByUsername: "ana" },
-    ] as any;
+    ] as unknown as JournalEntry[];
 
-    const belemLoc = { id: "l1", name: "Belém Tower", placeId: "belem", dayNumber: 1 } as any;
-    const castleLoc = { id: "l2", name: "São Jorge Castle", placeId: "castle", dayNumber: 2 } as any;
+    const belemLoc = { id: "l1", name: "Belém Tower", placeId: "belem", dayNumber: 1 } as unknown as TripLocation;
+    const castleLoc = { id: "l2", name: "São Jorge Castle", placeId: "castle", dayNumber: 2 } as unknown as TripLocation;
 
     expect(entriesForLocation(entries, belemLoc).map((e) => e.id)).toEqual(["e1"]);
     expect(entriesForLocation(entries, castleLoc).map((e) => e.id)).toEqual(["e2"]);

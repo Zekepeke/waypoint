@@ -1,12 +1,18 @@
 "use client";
 
 import Link from "next/link";
+import TripPageHero from "@/components/trip/TripPageHero";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 
 import type { TripLocation } from "@/components/planning/types";
+import AddExpenseModal from "@/components/budget/AddExpenseModal";
 import TripCompanion from "@/components/trip/TripCompanion";
-import { Button, Modal } from "@/components/ui";
+import TripReviewsPanel from "@/components/trip/TripReviewsPanel";
+import TripWrapUp, { type WrapUpRatings } from "@/components/trip/TripWrapUp";
+import { Button, Modal, Toast } from "@/components/ui";
+import { expensePlaces, presetFromPlace, type Expense, type ExpensePreset } from "@/lib/budget";
+import { useGroupBudget } from "@/lib/useGroupBudget";
 import { useAuth } from "@/context/AuthContext";
 import {
   ApiError,
@@ -14,7 +20,8 @@ import {
   addJournalEntry,
   deleteAlbumPhoto,
   deleteJournalEntry,
-  fetchAlbumImage,
+  downloadTripMemories,
+  saveFinalJournalEntry,
   getTripAlbum,
   getTripJournal,
   endTrip,
@@ -43,11 +50,15 @@ import {
   deletePlaceReview,
   getPlaceReviews,
   getTravelState,
+  getTripReviews,
+  ratablePlaces,
   savePlaceReview,
+  saveTripReview,
   setActivityDone,
   type CheckoffScope,
   type PlaceReviews,
   type TravelState,
+  type TripReviews,
 } from "@/lib/travel";
 import { ACCEPT_ATTRIBUTE, TripPhotoError } from "@/lib/tripPhoto";
 
@@ -168,14 +179,18 @@ const inOrder = (list: AlbumPhoto[]) =>
 const entriesInOrder = (list: JournalEntry[]) =>
   [...list].sort((a, b) => (a.day ?? 1e4) - (b.day ?? 1e4) || a.createdAt.localeCompare(b.createdAt));
 
-/** One group per day of the trip that has photos or journal entries, in order, then the ones without a day. */
+/**
+ * One group per day of the trip that has photos or journal entries, in order, then the ones without a day, then the
+ * members' final entries about the whole trip.
+ */
 function byDay(photos: AlbumPhoto[], entries: JournalEntry[], days: number, startDate: string): Group[] {
   return [
     ...Array.from({ length: days }, (_, i) => ({ key: `d${i + 1}`, label: dayLabel(startDate, i + 1),
       photos: inOrder(photos.filter((p) => p.day === i + 1)),
       entries: entriesInOrder(entries.filter((e) => e.day === i + 1)) })),
     { key: "none", label: "Other moments", photos: inOrder(photos.filter((p) => p.day == null)),
-      entries: entriesInOrder(entries.filter((e) => e.day == null)) },
+      entries: entriesInOrder(entries.filter((e) => e.day == null && !e.isFinal)) },
+    { key: "final", label: "Final thoughts", photos: [], entries: entriesInOrder(entries.filter((e) => e.isFinal)) },
   ].filter((g) => g.photos.length + g.entries.length > 0);
 }
 
@@ -323,6 +338,11 @@ function AlbumContent() {
   const [travel, setTravel] = useState<TravelState | null>(null);
   const [myPlans, setMyPlans] = useState<PersonalPlan[]>([]);
   const [reviews, setReviews] = useState<PlaceReviews | null>(null);
+  // Each member's rating of the whole trip: given in the wrap-up, before the trip is ended.
+  const [tripReviews, setTripReviews] = useState<TripReviews | null>(null);
+  // The wrap-up open: ending the trip early (the owner), finishing its last day, or rating it on its own.
+  const [wrapUp, setWrapUp] = useState<"end" | "finish" | "rate" | null>(null);
+  const [downloading, setDownloading] = useState<"album" | "journal" | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const counter = useRef(0);
 
@@ -331,8 +351,8 @@ function AlbumContent() {
     let live = true;
     Promise.all([getTripWorkspace(tripId), getTripAlbum(tripId), getTripJournal(tripId).catch(() => ({ entries: [] })),
       getTravelState(tripId).catch(() => null), fetchPersonalPlans(tripId).catch(() => []),
-      getPlaceReviews(tripId).catch(() => null)])
-      .then(([w, album, notes, state, plans, placeReviews]) => {
+      getPlaceReviews(tripId).catch(() => null), getTripReviews(tripId).catch(() => null)])
+      .then(([w, album, notes, state, plans, placeReviews, ratings]) => {
         if (!live) return;
         setWorkspace(w);
         setPhotos(album.photos);
@@ -341,6 +361,7 @@ function AlbumContent() {
         setTravel(state);
         setMyPlans(plans);
         setReviews(placeReviews);
+        setTripReviews(ratings);
       })
       .catch((err: unknown) => {
         if (!live) return;
@@ -398,8 +419,9 @@ function AlbumContent() {
     const refresh = () => {
       if (document.visibilityState !== "visible") return;
       const edits = checkEdits.current;
-      Promise.all([getTripAlbum(tripId), getTripJournal(tripId), getTravelState(tripId), getPlaceReviews(tripId)])
-        .then(([album, notes, state, placeReviews]) => {
+      Promise.all([getTripAlbum(tripId), getTripJournal(tripId), getTravelState(tripId), getPlaceReviews(tripId),
+        getTripReviews(tripId).catch(() => null)])
+        .then(([album, notes, state, placeReviews, ratings]) => {
           if (!live) return;
           setPhotos(album.photos);
           setRemaining(album.remaining);
@@ -408,6 +430,7 @@ function AlbumContent() {
           // off meanwhile (this answer may be from before it).
           if (checkEdits.current === edits && checksInFlight.current === 0) setTravel(state);
           setReviews(placeReviews);
+          if (ratings) setTripReviews(ratings);
         })
         .catch(() => {}); // tried again on the next tick
     };
@@ -428,6 +451,20 @@ function AlbumContent() {
     [workspace],
   );
   const days = trip ? tripLength(trip) : 0;
+  // The places the wrap-up asks members to rate: every place on the group's plan, once each.
+  const toRate = useMemo(
+    () => (workspace ? ratablePlaces(workspace.plan.days, workspace.trip.startDate) : []),
+    [workspace],
+  );
+  // The group budget (Story S3-6): what was spent at each place shows on its card, and a place can log an expense,
+  // the way it can be written about. Members only.
+  const isMember = Boolean(uid && trip?.tripMembers?.[uid]);
+  const groupBudget = useGroupBudget(tripId, isMember);
+  const [expenseEditor, setExpenseEditor] = useState<
+    { key: number; expense: Expense | null; preset: ExpensePreset | null } | null
+  >(null);
+  const [expenseNotice, setExpenseNotice] = useState<string | null>(null);
+  const placesToLog = useMemo(() => (workspace ? expensePlaces(workspace.plan.days) : []), [workspace]);
   // A day's entries in the order of its activities, the ones about no activity of that day last.
   const entryOrder = (e: JournalEntry) =>
     orderOn(places.find((p) => (e.location?.placeId && p.placeId === e.location.placeId) || p.name === e.location?.name),
@@ -458,7 +495,7 @@ function AlbumContent() {
   }, [tripId]);
   // Finish the current day: it's locked and the trip moves on to the next, or is completed after its last. When
   // someone else got there first (409), catch up with where the trip is, then say so.
-  const finishDay = useCallback(async (day: number) => {
+  const finishTravelDayNow = useCallback(async (day: number) => {
     if (!tripId) return;
     try {
       const updated = await finishTravelDay(tripId, day);
@@ -479,9 +516,51 @@ function AlbumContent() {
       throw err;
     }
   }, [tripId]);
-  const [confirmingEnd, setConfirmingEnd] = useState(false);
-  const [ending, setEnding] = useState(false);
-  const [endError, setEndError] = useState<string | null>(null);
+  // Finishing the last day ends the trip: the member wraps it up first (rates it, and its places if they like), and
+  // the wrap-up finishes the day. Other days finish at once.
+  const lastDay = travel?.totalDays ?? days;
+  const finishDay = useCallback(async (day: number) => {
+    if (day >= lastDay) {
+      setWrapUp("finish");
+      return;
+    }
+    await finishTravelDayNow(day);
+  }, [lastDay, finishTravelDayNow]);
+  // Save the member's ratings from the wrap-up: the trip's, then the places they set (each keeps its written review).
+  // The member's final journal entry about the trip, if they've written one (the wrap-up starts from it).
+  const myFinalEntry = useMemo(() => journal.find((e) => e.isFinal && e.createdBy === uid) ?? null, [journal, uid]);
+  const saveRatings = useCallback(async ({ trip: rating, places: rated, finalEntry }: WrapUpRatings) => {
+    if (!tripId) return;
+    setTripReviews(await saveTripReview(tripId, rating.stars, rating.text, rating.favoriteKey));
+    // The final entry goes in the journal, after every day's: written, rewritten, or taken out when cleared.
+    if (finalEntry.text) {
+      const unchanged = myFinalEntry?.text === finalEntry.text && (myFinalEntry.isShared !== false) === finalEntry.isShared;
+      if (!unchanged) {
+        const saved = await saveFinalJournalEntry(tripId, finalEntry.text, finalEntry.isShared);
+        setJournal((list) => [...list.filter((e) => e.id !== saved.id), saved]);
+      }
+    } else if (myFinalEntry) {
+      await deleteJournalEntry(tripId, myFinalEntry.id);
+      setJournal((list) => list.filter((e) => e.id !== myFinalEntry.id));
+    }
+    if (rated.length > 0) {
+      const textOf = (key: string) => reviews?.reviews.find((r) => r.activityKey === key && r.uid === uid)?.text ?? "";
+      await Promise.all(rated.map((p) => savePlaceReview(tripId, p.key, p.stars, textOf(p.key))));
+      setReviews(await getPlaceReviews(tripId));
+    }
+  }, [tripId, reviews, uid, myFinalEntry]);
+  async function download(what: "album" | "journal") {
+    if (!tripId) return;
+    setDownloading(what);
+    setError(null);
+    try {
+      await downloadTripMemories(tripId, what);
+    } catch {
+      setError(what === "album" ? "We couldn't download the photos. Try again." : "We couldn't download the journal. Try again.");
+    } finally {
+      setDownloading(null);
+    }
+  }
   const handleShare = async () => {
     const url = typeof window !== "undefined" ? window.location.href : "";
     if (navigator.share) {
@@ -503,21 +582,16 @@ function AlbumContent() {
     }
   };
 
-  // The owner ends the trip for good: locked for everyone, then on to its review/album.
+  // A member ends the trip for good, once they've rated it: locked for everyone on it, then on to its review.
   async function finishForGood() {
     if (!tripId) return;
-    setEnding(true);
-    setEndError(null);
     try {
       const updated = await endTrip(tripId);
       setWorkspace((w) => (w ? { ...w, trip: updated } : w));
-      setConfirmingEnd(false);
       setMenuOpen(false);
       router.push(`/trip-review?id=${encodeURIComponent(tripId)}`);
     } catch (err) {
-      setEndError(err instanceof ApiError ? err.message : "We couldn't end the trip. Try again.");
-    } finally {
-      setEnding(false);
+      throw new Error(err instanceof ApiError ? err.message : "We couldn't end the trip. Try again.");
     }
   }
   // The owner takes the trip back to planning: everyone on it gets the planner again.
@@ -726,34 +800,49 @@ function AlbumContent() {
     </li>
   );
 
+  // Adding photos or a journal entry: from the buttons beside the tabs, or the + menu. While the trip is on.
+  const canAdd = Boolean(trip.finishedAt) && !ended;
+  const openPhotos = () => {
+    setMenuOpen(false);
+    setAddingPhotos(true);
+  };
+  const openJournal = () => {
+    setMenuOpen(false);
+    // About the day being looked at on the Plan tab; on the other tabs, today's while the trip is on.
+    setDraft((d) => ({ ...d, day: d.day ?? (view === "plan" ? planDay : null) ?? (ended ? null : trip.currentDay) ?? todayOfTrip(trip.startDate, days) }));
+    setWriting(true);
+  };
+
   return (
     <main className="wp-container wp-section">
-      {/* The trip itself, its planning done: what it is, its days at a glance, then everyone's photos */}
-      <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
-        <div className="grid gap-2">
-          <Link href="/trips" className="wp-album-back">← My Trips</Link>
-          <h1 className="wp-h2">{trip.name}</h1>
-          <p className="wp-body-sm" style={{ color: "var(--color-text-secondary)" }}>
-            {dateRange(trip.startDate, trip.endDate)} · {shortPlaces(trip.destinationSummary)}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {isOwner && trip.finishedAt && !ended && (
+      {/* The trip itself, its planning done: what it is, its days at a glance, then everyone's photos. Opens as the
+          trip's other pages do (TripPageHero). */}
+      <div className="mb-8 flex flex-col gap-6">
+        <Link href="/trips" className="wp-trip-back">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <path d="M11 3L5 8l6 5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          My Trips
+        </Link>
+        <TripPageHero
+          imageUrl={trip.imageUrl}
+          eyebrow={ended ? "Trip album" : trip.finishedAt ? "On the trip" : "Trip album"}
+          title={trip.name}
+          meta={<span>{dateRange(trip.startDate, trip.endDate)} · {shortPlaces(trip.destinationSummary)}</span>}
+          actions={isMember && trip.finishedAt && !ended ? (
             <>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => void backToPlanning()}
-                loading={reopening}
-              >
-                Back to planning
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => { setEndError(null); setConfirmingEnd(true); }}>
+              {isOwner && (
+                <button type="button" className="wp-trip-hero-ghost" onClick={() => void backToPlanning()}
+                  disabled={reopening} aria-busy={reopening || undefined}>
+                  Back to planning
+                </button>
+              )}
+              <button type="button" className="wp-trip-hero-ghost" onClick={() => setWrapUp("end")}>
                 End trip early
-              </Button>
+              </button>
             </>
-          )}
-        </div>
+          ) : null}
+        />
       </div>
       {trip.finishedAt && (
         <TripProgress days={travel?.totalDays ?? days} completed={ended}
@@ -767,67 +856,42 @@ function AlbumContent() {
             <div className="flex w-full flex-wrap items-center justify-between gap-4">
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="font-bold text-base text-[var(--color-text)]">✨ Trip Concluded</span>
+                  <span className="wp-trip-card-title">Trip Concluded</span>
                 </div>
               </div>
               <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
                 <Button size="sm" href={`/trip-wrapped?id=${encodeURIComponent(tripId)}`}>
-                  🎉 Launch Trip Wrapped
+                  Open Trip Wrapped
+                </Button>
+                <Button size="sm" variant="secondary" href={`/trip-slideshow?id=${encodeURIComponent(tripId)}`}>
+                  Photo slideshow
                 </Button>
                 <Button size="sm" variant="secondary" onClick={handleShare}>
-                  {copied ? "✓ Copied!" : "📤 Share Trip"}
+                  {copied ? "Link copied" : "Share trip"}
                 </Button>
               </div>
             </div>
           </div>
 
-          {/* End of Trip Overview Metrics Strip */}
+          {/* The trip in numbers, as the Budget page's tiles */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xs">
-              <div className="text-xs uppercase font-semibold text-[var(--color-text-secondary)]">
-                Duration
-              </div>
-              <div className="mt-1 text-2xl font-black text-[var(--color-text)]">
-                {days} <span className="text-sm font-normal text-[var(--color-text-secondary)]">Days</span>
-              </div>
+            <div className="wp-stat">
+              <span className="wp-stat-label">Duration</span>
+              <span className="wp-stat-value">{days}<span className="text-sm font-normal text-muted"> {days === 1 ? "day" : "days"}</span></span>
             </div>
-
-            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xs">
-              <div className="text-xs uppercase font-semibold text-[var(--color-text-secondary)]">
-                Stops Visited
-              </div>
-              <div className="mt-1 text-2xl font-black text-cyan-600 dark:text-cyan-400">
-                {travel?.checkoffs?.length ?? 0}{" "}
-                <span className="text-sm font-normal text-[var(--color-text-secondary)]">Checked Off</span>
-              </div>
+            <div className="wp-stat">
+              <span className="wp-stat-label">Stops visited</span>
+              <span className="wp-stat-value">{travel?.checkoffs?.length ?? 0}<span className="text-sm font-normal text-muted"> checked off</span></span>
             </div>
-
-            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xs">
-              <div className="text-xs uppercase font-semibold text-[var(--color-text-secondary)]">
-                Album Memories
-              </div>
-              <div className="mt-1 text-2xl font-black text-purple-600 dark:text-purple-400">
-                {photos.length}{" "}
-                <span className="text-sm font-normal text-[var(--color-text-secondary)]">Photos</span>
-              </div>
+            <div className="wp-stat">
+              <span className="wp-stat-label">Album</span>
+              <span className="wp-stat-value">{photos.length}<span className="text-sm font-normal text-muted"> {photos.length === 1 ? "photo" : "photos"}</span></span>
             </div>
-
-            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xs">
-              <div className="text-xs uppercase font-semibold text-[var(--color-text-secondary)]">
-                Field Reviews
-              </div>
-              <div className="mt-1 text-2xl font-black text-amber-500">
-                {(reviews?.reviews?.length ?? 0) > 0 ? (
-                  <>
-                    ⭐ {(reviews!.reviews.reduce((s, r) => s + r.stars, 0) / reviews!.reviews.length).toFixed(1)}{" "}
-                    <span className="text-xs font-normal text-[var(--color-text-secondary)]">
-                      ({reviews!.reviews.length})
-                    </span>
-                  </>
-                ) : (
-                  <span className="text-lg font-bold text-[var(--color-text-secondary)]">—</span>
-                )}
-              </div>
+            <div className="wp-stat">
+              <span className="wp-stat-label">Place reviews</span>
+              <span className="wp-stat-value">{(reviews?.reviews?.length ?? 0) > 0
+                  ? <>{(reviews!.reviews.reduce((sum, r) => sum + r.stars, 0) / reviews!.reviews.length).toFixed(1)}<span className="text-sm font-normal text-muted"> ★ from {reviews!.reviews.length}</span></>
+                  : <span className="text-muted">—</span>}</span>
             </div>
           </div>
         </div>
@@ -844,7 +908,8 @@ function AlbumContent() {
       ) : (
       <>
       {/* While on the trip: the day's checklist, schedule and map (Today); and everyone's photos and journal */}
-      <div id="trip-album-tabs" className="wp-segmented mb-6" role="tablist" aria-label="Trip">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+      <div id="trip-album-tabs" className="wp-segmented" role="tablist" aria-label="Trip">
         <button type="button" role="tab" className="wp-segment" aria-selected={view === "plan"} onClick={() => setView("plan")}>
           {ended ? "Days & Map" : "Today"}
         </button>
@@ -854,11 +919,20 @@ function AlbumContent() {
         <button type="button" role="tab" className="wp-segment" aria-selected={view === "journal"} onClick={() => setView("journal")}>
           Journal{journal.length > 0 ? ` (${journal.length})` : ""}
         </button>
-        {ended && (
-          <button type="button" role="tab" className="wp-segment" aria-selected={view === "reviews"} onClick={() => setView("reviews")}>
-            Reviews{(reviews?.reviews?.length ?? 0) > 0 ? ` (${reviews!.reviews.length})` : ""}
-          </button>
-        )}
+        <button type="button" role="tab" className="wp-segment" aria-selected={view === "reviews"} onClick={() => setView("reviews")}>
+          Reviews{(reviews?.reviews?.length ?? 0) > 0 ? ` (${reviews!.reviews.length})` : ""}
+        </button>
+      </div>
+      {/* Adding to the album, on every tab: on the tabs' line, to the right */}
+      {canAdd && (
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="secondary" onClick={openPhotos} disabled={remaining === 0}
+            title={remaining === 0 ? "The album is full" : undefined}>
+            Add photos
+          </Button>
+          <Button size="sm" variant="secondary" onClick={openJournal}>Add journal entry</Button>
+        </div>
+      )}
       </div>
 
       {view === "plan" ? (
@@ -870,67 +944,38 @@ function AlbumContent() {
             onOpenJournal={(e) => setOpenedEntry(e)}
             readOnly={ended}
             travel={travel} onSetDone={setDone} onFinishDay={finishDay} myPlans={myPlans}
-            reviews={reviews} myUid={uid} myUsername={profile?.username ?? null} onSaveReview={saveReview} onDeleteReview={deleteReview}
+            reviews={reviews} myUid={uid} myUsername={profile?.username ?? null}
+            onSaveReview={ended ? undefined : saveReview} onDeleteReview={ended ? undefined : deleteReview}
             onWriteAbout={writeAbout}
+            expenses={groupBudget.budget?.expenses}
+            onLogExpense={isMember && groupBudget.budget
+              ? (place) => setExpenseEditor({ key: Date.now(), expense: null, preset: presetFromPlace(place) })
+              : undefined}
+            onOpenExpense={(expense) => setExpenseEditor({ key: Date.now(), expense, preset: null })}
             onPhotoAdded={(added) => {
               setPhotos((list) => [...(list ?? []), added]);
               setRemaining((n) => Math.max(0, n - 1));
             }} />
         )
       ) : view === "reviews" ? (
-        <section aria-label="Place Reviews" className="mb-10">
-          {(reviews?.reviews?.length ?? 0) === 0 ? (
-            <div className="wp-state">
-              <p className="wp-body">No place reviews were written during this trip.</p>
-            </div>
-          ) : (
-            <div className="grid gap-4 sm:grid-cols-2">
-              {reviews!.reviews.map((rev, idx) => (
-                <div
-                  key={idx}
-                  className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5 shadow-xs flex flex-col justify-between"
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1 text-amber-400 text-sm">
-                        {"★".repeat(rev.stars)}
-                        {"☆".repeat(5 - rev.stars)}
-                        <span className="ml-1 text-xs font-semibold text-[var(--color-text-secondary)]">
-                          {rev.stars}/5
-                        </span>
-                      </div>
-                      {rev.day && (
-                        <span className="text-xs text-[var(--color-text-secondary)]">
-                          Day {rev.day}
-                        </span>
-                      )}
-                    </div>
-
-                    <h3 className="mt-2 text-base font-bold text-[var(--color-text)]">
-                      📍 {rev.placeName}
-                    </h3>
-
-                    <blockquote className="mt-2 text-sm text-[var(--color-text)] italic leading-relaxed">
-                      &ldquo;{rev.text}&rdquo;
-                    </blockquote>
-                  </div>
-
-                  <div className="mt-4 pt-3 border-t border-[var(--color-border)] text-xs text-[var(--color-text-secondary)] flex items-center justify-between">
-                    <span>{rev.username ? `@${rev.username}` : "Explorer"}</span>
-                    <span>{rev.createdAt ? new Date(rev.createdAt).toLocaleDateString() : ""}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+        <TripReviewsPanel reviews={reviews} tripReviews={tripReviews} myUid={uid}
+          onRate={isMember && !ended ? () => setWrapUp("rate") : undefined} />
       ) : (
       <>
-      <p className="wp-body-sm mb-4" style={{ color: "var(--color-text-secondary)" }}>
-        {view === "photos"
-          ? `${photos.length} ${photos.length === 1 ? "photo" : "photos"} from everyone on the trip`
-          : `${journal.length} journal ${journal.length === 1 ? "entry" : "entries"} from everyone on the trip`}
-      </p>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <p className="wp-body-sm" style={{ color: "var(--color-text-secondary)" }}>
+          {view === "photos"
+            ? `${photos.length} ${photos.length === 1 ? "photo" : "photos"} from everyone on the trip`
+            : `${journal.length} journal ${journal.length === 1 ? "entry" : "entries"} from everyone on the trip`}
+        </p>
+        {(view === "photos" ? photos.length : journal.length) > 0 && (
+          <Button size="sm" variant="secondary" loading={downloading === (view === "photos" ? "album" : "journal")}
+            disabled={downloading != null} onClick={() => void download(view === "photos" ? "album" : "journal")}
+            title={view === "photos" ? "Every photo at full size, in a .zip" : "Each entry you can see as a Word document (.docx), in a .zip"}>
+            {view === "photos" ? "Download all photos" : "Download journal (.docx)"}
+          </Button>
+        )}
+      </div>
 
       {error && <p className="wp-caption mb-6" role="alert" style={{ color: "var(--color-error)" }}>{error}</p>}
 
@@ -1038,18 +1083,9 @@ function AlbumContent() {
       )}
 
       {/* Adding to the album: a round + button, bottom left, that opens to photos or a journal entry */}
-      {trip.finishedAt && !ended && (
+      {canAdd && (
         <AddMenu open={menuOpen} onToggle={setMenuOpen} disabled={remaining === 0}
-          onPhotos={() => {
-            setMenuOpen(false);
-            setAddingPhotos(true);
-          }}
-          onJournal={() => {
-            setMenuOpen(false);
-            // About the day being looked at on the Plan tab; on Photos, today's while the trip is on.
-            setDraft((d) => ({ ...d, day: d.day ?? (view === "plan" ? planDay : null) ?? (ended ? null : trip.currentDay) ?? todayOfTrip(trip.startDate, days) }));
-            setWriting(true);
-          }} />
+          onPhotos={openPhotos} onJournal={openJournal} />
       )}
 
       {addingPhotos && (
@@ -1299,30 +1335,45 @@ function AlbumContent() {
         </Modal>
       )}
 
-      {confirmingEnd && (
-        <Modal open title="End this trip early?" busy={ending} onClose={() => setConfirmingEnd(false)}
-          description="This can't be undone. Trips are completed by finishing their last day."
-          footer={
-            <>
-              <Button variant="secondary" onClick={() => setConfirmingEnd(false)} disabled={ending}>Keep it going</Button>
-              <Button variant="danger" onClick={() => void finishForGood()} loading={ending}>End trip</Button>
-            </>
-          }>
-          <p className="wp-body">
-            Ending the trip locks it for everyone on it: its plan, photos and journal stay as they are and can&apos;t be
-            changed, and it can&apos;t go back to planning. You&apos;ll go on to review it.
-          </p>
-          {endError && <p className="wp-body-sm mt-3" role="alert" style={{ color: "var(--color-error)" }}>{endError}</p>}
+      {wrapUp && (
+        <Modal open size="wide" onClose={() => setWrapUp(null)}
+          title={wrapUp === "end" ? "Wrap up and end the trip early?" : wrapUp === "finish" ? "Wrap up the trip" : "Rate the trip"}
+          description={wrapUp === "rate"
+            ? "Your ratings of the trip and its places. The group's scores pick its favorite."
+            : wrapUp === "finish"
+              ? "Rate the trip before it ends, and its places if you like: the group's scores pick its favorite in Trip Wrapped."
+              : undefined}>
+          <TripWrapUp places={toRate} placeReviews={reviews} tripReviews={tripReviews} myUid={uid} finalEntry={myFinalEntry}
+            onCancel={() => setWrapUp(null)}
+            submitLabel={wrapUp === "end" ? "Rate and end trip" : wrapUp === "finish" ? "Rate and finish the trip" : "Save ratings"}
+            intro={wrapUp === "end" ? (
+              <p className="wp-body">This cannot be undone.</p>
+            ) : wrapUp === "finish" ? (
+              <p className="wp-body">This is the trip&apos;s last day: finishing it completes the trip for everyone on it.</p>
+            ) : undefined}
+            onSave={async (ratings) => {
+              await saveRatings(ratings);
+              if (wrapUp === "end") await finishForGood();
+              else if (wrapUp === "finish") await finishTravelDayNow(lastDay);
+              setWrapUp(null);
+            }} />
         </Modal>
       )}
+
+      {expenseEditor && groupBudget.budget && uid && tripId && (
+        <AddExpenseModal key={expenseEditor.key} open onClose={() => setExpenseEditor(null)} tripId={tripId}
+          budget={groupBudget.budget} myUid={uid} places={placesToLog} tripDays={days}
+          expense={expenseEditor.expense} preset={expenseEditor.preset}
+          onSaved={(message) => { setExpenseNotice(message); groupBudget.reload(); }} />
+      )}
+      <Toast message={expenseNotice} onClose={() => setExpenseNotice(null)} />
 
       {copied && (
         <div
           role="status"
-          className="fixed bottom-6 right-6 z-50 flex items-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-2xl transition-all animate-bounce"
+          className="wp-toast fixed bottom-6 right-6 z-50 px-4 py-3 text-sm font-semibold"
         >
-          <span>✓</span>
-          <span>Trip link copied to clipboard! Share your journey with friends.</span>
+          <span>Trip link copied. Share it with friends.</span>
         </div>
       )}
     </main>

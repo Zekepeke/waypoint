@@ -16,7 +16,8 @@ class PlanContext:
     """Per-generation scheduling settings and shared state.
 
     Every day runs from config.day.wake to config.day.sleep (a full day with 8 hours of
-    sleep) with breakfast, lunch and dinner; pace only sets activities_per_day.
+    sleep) with breakfast, lunch and dinner; pace only sets activities_per_day. A day the traveler lands starts later
+    (day_starts), with only the meals still ahead of it.
     """
 
     config: RecommenderConfig
@@ -42,6 +43,11 @@ class PlanContext:
     day_reasons: dict[date, list[DayReason]] = field(default_factory=dict)
     rule_reasons: dict[date, list[DayReason]] = field(default_factory=dict)
     placement_reasons: dict[date, list[DayReason]] = field(default_factory=dict)
+    # Days that start late because the traveler lands that day (scheduling/flights.py): the minute the day can be
+    # planned from. A day not in it starts at config.day.wake.
+    day_starts: dict[date, int] = field(default_factory=dict)
+    # Days spent getting there (in the air, or landing too late to do anything): no activities.
+    in_transit: frozenset[date] = frozenset()
 
     @classmethod
     def for_request(cls, request: GenerateRequest, config: RecommenderConfig) -> "PlanContext":
@@ -68,6 +74,19 @@ class PlanContext:
 
     def weather_on(self, stop_index: Optional[int], day: date) -> Optional[DayWeather]:
         return self.weather_by_stop.get(stop_index, {}).get(day) if stop_index is not None else None
+
+    def wake_on(self, day: date) -> int:
+        """When `day` can be planned from: config.day.wake, or later on a day the traveler lands."""
+        return max(self.config.day.wake, self.day_starts.get(day, self.config.day.wake))
+
+    def activities_on(self, day: date) -> int:
+        """How many activities `day` is planned with: the pace's number, or on a day that starts late (the traveler
+        lands that day) its share of a full day's hours, at least one: landing at 1 PM leaves about half."""
+        start = self.wake_on(day)
+        if start <= self.config.day.wake:
+            return self.activities_per_day
+        share = (self.sleep - start) / max(1, self.sleep - self.config.day.wake)
+        return max(1, round(self.activities_per_day * share))
 
     def meal_windows(self) -> list[tuple[str, MealWindow]]:
         return self.config.meals.windows()

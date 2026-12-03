@@ -19,6 +19,36 @@ function hotel(totalPriceUsd: number): HotelOption {
 }
 
 describe("tripCosts", () => {
+  it("splits a room's price among the people sharing it", () => {
+    // 3 travelers in 2 rooms: the $600 hotel is per room, so the group pays $1,200 and each traveler $400.
+    const costs = tripCosts({ summary: { ...summary(300), travelers: 3, rooms: 2 }, hotel: hotel(600) });
+    expect(costs.roomStayUsd).toBe(600);
+    expect(costs.lodgingGroupUsd).toBe(1200);
+    expect(costs.lodgingUsd).toBe(400);
+  });
+
+  it("prices nights without a hotel at the plan's estimate alongside the ones that have one", () => {
+    const costs = tripCosts({
+      summary: { ...summary(300), lodgingPerNightUsd: 80 },
+      stays: [
+        { name: "Paris", checkInDate: "2026-06-01", nights: 3, hotel: hotel(600) },
+        { name: "En route", checkInDate: "2026-06-04", nights: 2, hotel: null },
+      ],
+    });
+    expect(costs.lodgingUsd).toBe(600 + 2 * 80);
+  });
+
+  it("prices real side-trip fares against the estimate the plan kept", () => {
+    // The plan already has one leg's fare in ($180 of its $300 side trips); the estimate was $400 for both legs.
+    const s = { ...summary(1000, 300), transport: { kind: "flight", usd: 1000, note: "", sideTripsUsd: 300, sideTripsEstimateUsd: 400 } };
+    const costs = tripCosts({
+      summary: s as BudgetSummary,
+      sideTrips: { mode: "flight", legs: [{ label: "A", flight: flight(150) }, { label: "B", flight: null }] },
+    });
+    expect(costs.sideTripsUsd).toBe(150 + 200);
+    expect(costs.homeUsd).toBe(700);
+  });
+
   it("counts every stay's hotel, not just one", () => {
     const costs = tripCosts({
       summary: summary(300),

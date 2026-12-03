@@ -618,6 +618,41 @@ async def test_seaplane_is_not_used_as_default_flight():
     assert results[0].airline == "Air Canada"
 
 
+def test_a_round_trip_keeps_the_way_home_with_its_times():
+    from app.services.flights.duffel_provider import parse_duffel_offers
+
+    def seg(a: str, b: str, out: str, back: str, number: str) -> dict:
+        return {"origin": {"iata_code": a, "name": a}, "destination": {"iata_code": b, "name": b},
+                "operating_carrier": {"name": "Aer Lingus", "iata_code": "EI"},
+                "operating_carrier_flight_number": number, "departing_at": out, "arriving_at": back}
+
+    offer = {
+        "slices": [
+            {"segments": [seg("IND", "DUB", "2026-06-01T20:40:00", "2026-06-02T08:55:00", "82"),
+                          seg("DUB", "BCN", "2026-06-02T16:50:00", "2026-06-02T20:30:00", "564")]},
+            {"segments": [seg("BCN", "DUB", "2026-06-08T10:15:00", "2026-06-08T12:00:00", "565"),
+                          seg("DUB", "IND", "2026-06-08T15:30:00", "2026-06-08T18:45:00", "83")]},
+        ],
+        "total_amount": "900.00",
+        "total_currency": "USD",
+    }
+    [flight] = parse_duffel_offers([offer], "Indianapolis", "Barcelona")
+    assert [s.destination.iata for s in flight.segments] == ["DUB", "BCN"]
+    assert flight.destination_airport.iata == "BCN"  # the way there is still the flight's own route
+    assert [(s.origin.iata, s.departing_at) for s in flight.return_segments] == [
+        ("BCN", "2026-06-08T10:15:00"), ("DUB", "2026-06-08T15:30:00")]
+
+
+def test_a_one_way_search_has_no_way_home():
+    from app.services.flights.duffel_provider import parse_duffel_offers
+
+    offer = {"slices": [{"segments": [{"origin": {"iata_code": "SYD"}, "destination": {"iata_code": "BNE"},
+                                       "operating_carrier": {"name": "Qantas", "iata_code": "QF"},
+                                       "operating_carrier_flight_number": "500"}]}],
+             "total_amount": "120.00", "total_currency": "USD"}
+    assert parse_duffel_offers([offer], "Sydney", "Brisbane")[0].return_segments == []
+
+
 def test_deduplicate_flights_based_on_flight_id():
     from app.services.flights.service import deduplicate_flight_options
     f1 = FlightRouteResult(

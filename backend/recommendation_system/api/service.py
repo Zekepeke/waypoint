@@ -35,7 +35,7 @@ from app.repositories.trips import TRIPS
 from app.services.weather import WeatherService, in_forecast_range
 from app.services.wikipedia import WikipediaService
 from recommendation_system import engine, search
-from recommendation_system.budget import summarize, with_estimates
+from recommendation_system.budget import LiveCosts, lodging_for, side_trips_with_fares, summarize, with_estimates
 from recommendation_system.budget.summary import daily_cost_usd, plan_is_priced, total_cost_usd
 from recommendation_system.trip_styles import derive_styles
 from recommendation_system.config import RecommenderConfig, get_recommender_config, get_recommender_settings
@@ -59,6 +59,7 @@ from recommendation_system.schemas import (
     Recommendation,
     RecommendationList,
     StopOut,
+    TransportCost,
     TripPlanResponse,
 )
 from recommendation_system.scheduling.edits import apply_plan_edits
@@ -675,8 +676,10 @@ async def _direct_images(days: list[Day], recommendations: list[Recommendation])
 
 
 def plan_response(trip_id: str, latest: Optional[dict[str, Any]], days: list[Day],
-                  suggestions: list[Recommendation], status: Optional[str] = None) -> TripPlanResponse:
-    """The plan as GET /plan returns it, from generation/latest's metadata, the day plans and the suggestions."""
+                  suggestions: list[Recommendation], status: Optional[str] = None,
+                  live: Optional[LiveCosts] = None) -> TripPlanResponse:
+    """The plan as GET /plan returns it, from generation/latest's metadata, the day plans and the suggestions.
+    `live`: the trip's picks, which its budget is priced with (current_budget)."""
     if latest is None:
         if not days:
             return TripPlanResponse(trip_id=trip_id, status="not_generated")
@@ -691,7 +694,7 @@ def plan_response(trip_id: str, latest: Optional[dict[str, Any]], days: list[Day
         suggestions=suggestions,
         warnings=list(latest.get("warnings") or []),
         must_visit_results=[MustVisitResult.model_validate(r) for r in latest.get("mustVisitResults") or []],
-        budget=current_budget(latest, days),
+        budget=current_budget(latest, days, live),
     )
 
 
@@ -761,16 +764,73 @@ def list_recommendations(
     return RecommendationList(trip_id=trip_id, generated_at=latest["generatedAt"], items=recs[:limit])
 
 
-def current_budget(latest: Optional[dict[str, Any]], days: list[Day]) -> Optional[BudgetSummary]:
-    """The plan's cost as it stands now: the visits' own estimates (edits included) plus getting there, against
-    the budget it was generated for. None for plans generated before costs were estimated."""
+def current_budget(latest: Optional[dict[str, Any]], days: list[Day],
+                   live: Optional[LiveCosts] = None) -> Optional[BudgetSummary]:
+    """The plan's cost per traveler as it stands now: the visits' own estimates (edits included), getting there and
+    a share of a room, against the budget it was generated for. `live`: what the trip has picked since (its flight
+    and side-trip fares, its hotels, who's going and how they share rooms, app/services/trip_costs.live_costs),
+    priced in place of what the plan was generated with. None for plans generated before costs were estimated."""
     stored = (latest or {}).get("budget")
     if not stored or any(a.estimated_cost_usd is None for d in days for a in d.activities if a.place_id or a.is_meal):
         return None
     generated = BudgetSummary.model_validate(stored)
-    current = summarize(days, generated.transport, generated.budget_usd, float(latest.get("transitPerDayUsd") or 0.0),
-                        cheapest_plan_usd=generated.cheapest_plan_usd, fitted=generated.fitted)
+    transport = generated.transport
+    travelers, rooms = generated.travelers, generated.rooms
+    room_stay = generated.lodging_room_usd if generated.lodging_included else None
+    unpriced = 0
+    if live is not None:
+        travelers, rooms = live.travelers, live.rooms
+        room_stay, unpriced = live.room_stay_usd, live.unpriced_nights
+        transport = _live_transport(transport, live)
+    nights = max(0, len(days) - 1)
+    lodging = lodging_for(generated.lodging_per_night_usd, nights, travelers, rooms, room_stay, unpriced)
+    # The cheapest plan was worked out with the transport and lodging of the time: it moves as they have.
+    cheapest = generated.cheapest_plan_usd
+    if cheapest is not None:
+        was = generated.transport.usd + (generated.lodging_usd or 0.0)
+        cheapest = round(cheapest + transport.usd + (lodging.per_traveler_usd if lodging else 0.0) - was, 2)
+    current = summarize(days, transport, generated.budget_usd, float(latest.get("transitPerDayUsd") or 0.0),
+                        cheapest_plan_usd=cheapest, fitted=generated.fitted,
+                        lodging=lodging, travelers=travelers, rooms=rooms)
     return with_estimates(current, generated.transport_estimate, generated.lodging_per_night_usd, days)
+
+
+def _live_from_doc(trip_id: str, data: Optional[dict[str, Any]]) -> Optional[LiveCosts]:
+    """The trip's picks from its stored document (None if it can't be read as a trip: priced as generated)."""
+    if not data:
+        return None
+    try:
+        from app.schemas.trips import TripOut
+        from app.services.trip_costs import live_costs
+
+        return live_costs(TripOut.model_validate({**data, "id": trip_id}))
+    except Exception:  # a partial or odd document prices the plan as it was generated, not fail the save
+        logger.debug("Couldn't read trip %s's picks for its budget", trip_id, exc_info=True)
+        return None
+
+
+def _live_for(db: FirestoreClient, trip_id: str) -> Optional[LiveCosts]:
+    snap = db.collection(TRIPS).document(trip_id).get()
+    return _live_from_doc(trip_id, snap.to_dict() if snap.exists else None)
+
+
+def _live_transport(transport: TransportCost, live: LiveCosts) -> TransportCost:
+    """Getting there with the trip's real fares now: the flight's fare for the way there and back (else what the
+    plan had), and the side trips' fares where their legs have one (else the estimate's share)."""
+    if transport.kind == "none" and transport.side_trips_usd <= 0:
+        return transport  # travel isn't suggested: nothing priced here
+    side_now = transport.side_trips_usd
+    home = transport.usd - side_now
+    if live.home_fare_usd is not None and live.home_fare_usd > 0 and transport.kind != "none":
+        home = live.home_fare_usd
+    estimate = transport.side_trips_estimate_usd if transport.side_trips_estimate_usd is not None else side_now
+    side = side_trips_with_fares(estimate, live.side_fares_usd) if live.side_fares_usd else side_now
+    if home == transport.usd - side_now and side == side_now:
+        return transport
+    update: dict[str, Any] = {"usd": round(home + side, 2), "side_trips_usd": side}
+    if side != estimate:
+        update["side_trips_estimate_usd"] = estimate
+    return transport.model_copy(update=update)
 
 
 def _changed_days(stored: list[Day], edited: list[Day]) -> list[Day]:
@@ -811,7 +871,7 @@ def remember_trip_styles(
             cost = daily_cost_usd(days, float(latest.get("transitPerDayUsd") or 0.0))
             if cost is not None:
                 fields["dailyCostUsd"] = cost
-            total = total_cost_usd(current_budget(latest, days))
+            total = total_cost_usd(current_budget(latest, days, _live_for(db, trip_id)))
             if total is not None:
                 fields["costUsd"] = total
         db.collection(TRIPS).document(trip_id).update(fields)
@@ -844,7 +904,7 @@ def save_plan_edits(
         saved[:] = days
         # The plan's styles and what it spends a day, as edited.
         return {"derivedStyles": derive_styles(days, config), "dailyCostUsd": daily_cost_usd(days, transit_per_day),
-                "costUsd": total_cost_usd(current_budget(latest, days))}
+                "costUsd": total_cost_usd(current_budget(latest, days, _live_from_doc(trip_id, data)))}
 
     version = versions.mutate_trip(db, trip_id, expected_version, updated_by, apply)
     return saved, version
@@ -855,6 +915,7 @@ async def get_plan_for_trip(
     trip_id: str,
     weather_service: Optional[WeatherService] = None,
     wikipedia_service: Optional[WikipediaService] = None,
+    live: Optional[LiveCosts] = None,
 ) -> TripPlanResponse:
     started = time.perf_counter()
     filled: list[str] = []
@@ -947,4 +1008,4 @@ async def get_plan_for_trip(
     unsuitable.drop_from_plan(days, suggestions, get_recommender_config(), None)
     logger.info("Read trip %s's plan in %.2fs%s", trip_id, time.perf_counter() - started,
                 f" (filled in {', '.join(filled)})" if filled else "")
-    return plan_response(trip_id, latest, days, suggestions)
+    return plan_response(trip_id, latest, days, suggestions, live=live)

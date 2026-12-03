@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Literal, Optional
 
 from pydantic import Field, field_validator, model_validator
@@ -65,8 +65,8 @@ class TripPreferences(CamelModel):
     max_drive_hours_per_day: Optional[float] = Field(default=None, gt=0, le=16)
     stop_frequency: StopFrequency = "some"  # how often to stop on driving days
     route_style: RouteStyle = "fastest"  # "scenic": the route with the most to see, if not much slower
-    # What one traveler means to spend on the trip, USD: getting there (flight or fuel), food and activities
-    # (hotels aren't planned yet). The plan is fitted to it (budget/fit.py). None: planned without a budget.
+    # What each traveler means to spend on the trip, USD: getting there (flight or fuel), their share of a room, food
+    # and activities. The plan is fitted to it (budget/fit.py). None: planned without a budget.
     budget_usd: Optional[float] = Field(default=None, gt=0, le=1_000_000)
     excluded_places: list[StopInput] = Field(default_factory=list)
     excluded_styles: list[str] = Field(default_factory=list)
@@ -99,6 +99,22 @@ class TripPreferences(CamelModel):
         return list({e.place_id: e for e in value}.values())
 
 
+class LegFlightTime(CamelModel):
+    """When a side trip's flight lands (local time where it lands): its leg's index, as in the plan's legs."""
+
+    index: int = Field(ge=0)
+    arrive_at: datetime
+
+
+class FlightTimes(CamelModel):
+    """When the trip's flights land, in local time where they land (as airlines give it, with no time zone). The days
+    are planned around them (scheduling/flights.py): nothing before the traveler has landed. Absent when the trip has no
+    flight (none found, flights switched off, a road trip): every day is then a full day, as before."""
+
+    arrive_at: Optional[datetime] = None  # the flight there, at the main destination
+    legs: list[LegFlightTime] = Field(default_factory=list)  # the side trips' flights
+
+
 class GenerateRequest(CamelModel):
     trip_type: TripType
     start_date: date
@@ -115,11 +131,25 @@ class GenerateRequest(CamelModel):
     # never searched.
     departure: Optional[StopInput] = None
     real_flight_cost_usd: Optional[float] = None
+    # Who is going and how they share rooms (app/services/rooms.py), so lodging is a room's price split among the
+    # people in it (budget/lodging.py). Fares are per traveler, so they don't change with these.
+    travelers: int = Field(default=1, ge=1, le=100)
+    rooms: int = Field(default=1, ge=1, le=100)
+    # The side trips' legs' real fares, in leg order (None: that leg has none), used in place of their share of the
+    # distance estimate. Empty: estimated.
+    real_side_trip_fares_usd: list[Optional[float]] = Field(default_factory=list)
+    # One room's real price over the nights that have a hotel price (the trip's picked hotels), and the nights that
+    # don't (estimated). None: lodging is estimated.
+    real_room_stay_usd: Optional[float] = Field(default=None, gt=0)
+    unpriced_nights: int = Field(default=0, ge=0)
     # Destination trips with more than one stop: the first is the main destination (the hub); the rest are side trips
     # from it. How they are reached: "flight" (the default), or "road" when no flight was found for one of them, in
     # which case the side trips are driven and `additional_note` tells the traveler why.
     additional_mode: Literal["flight", "road"] = "flight"
     additional_note: Optional[str] = Field(default=None, max_length=500)
+    # When the trip's flights land (destination trips with a flight on the trip): never part of the search, so a new
+    # flight re-plans from the stored pool.
+    flight_times: Optional[FlightTimes] = None
     refresh_search: bool = False
 
     @field_validator("must_visit")

@@ -1,0 +1,57 @@
+/* The group budget (Story S3-6): its page, cards and form. Built on the site's tokens (styles/theme.css). */
+
+/* Cost categories, from the site's own palette (pine, terracotta, sun, sage, slate ink) so the page sits with the
+   rest of Waypoint. Muted on purpose; adjacent colors still pass color-vision separation, and every segment has a 2px
+   gap and a labeled legend with its value, so no category relies on color alone. */
+:root {
+  --cat-flights: var(--palette-pine-700);
+  --cat-lodging: var(--palette-terracotta);
+  --cat-food: var(--palette-sun);
+  --cat-activities: var(--palette-sage);
+  --cat-transit: var(--palette-ink-soft);
+  --cat-other: var(--color-text-secondary);
+}
+:root[data-theme='dark'] {
+  --cat-flights: var(--palette-pine-100);
+  --cat-transit: var(--palette-pine-200);
+}
+
+/* A select with room around its chevron: the browser's own arrow sits flush against the edge. */
+.bg-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 2.75rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2355645a' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 1rem center;
+  background-size: 1rem;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+/* The budget meter and the cost bar: thin rounded tracks, 2px surface gaps between segments. */
+.bg-track { position: relative; display: flex; gap: 2px; height: 0.75rem; border-radius: var(--radius-full); background: var(--color-surface-muted); overflow: hidden; }
+.bg-fill { height: 100%; border-radius: var(--radius-full); background: var(--color-accent); transition: width 700ms var(--ease-reveal, ease-out); }
+.bg-fill[data-over] { background: var(--color-error); }
+.bg-seg { height: 100%; min-width: 4px; border: 0; padding: 0; cursor: pointer; transition: opacity 150ms, filter 150ms; }
+.bg-seg:first-child { border-top-left-radius: var(--radius-full); border-bottom-left-radius: var(--radius-full); }
+.bg-seg:last-child { border-top-right-radius: var(--radius-full); border-bottom-right-radius: var(--radius-full); }
+.bg-bar[data-hovering] .bg-seg:not([data-on]) { opacity: 0.35; }
+.bg-legend-row { display: flex; align-items: center; gap: 0.75rem; width: 100%; padding: 0.55rem 0.6rem; border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; text-align: left; cursor: pointer; transition: background 150ms; }
+.bg-legend-row:hover, .bg-legend-row[data-on] { background: var(--color-surface-muted); }
+.bg-swatch { flex: none; width: 0.75rem; height: 0.75rem; border-radius: 0.2rem; }
+
+/* Category marks on expenses. */
+.bg-cat { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 2.6rem; height: 2.6rem; border-radius: 0.85rem; background: var(--color-accent-subtle); color: var(--color-accent); }
+
+/* Balance bars: owes to the left of the middle line, owed to the right. */
+.bg-balance { position: relative; height: 0.6rem; border-radius: var(--radius-full); background: var(--color-surface-muted); }
+.bg-balance::after { content: ""; position: absolute; top: -0.25rem; bottom: -0.25rem; left: 50%; width: 2px; background: var(--color-border-strong); }
+.bg-balance-fill { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-full); transition: width 600ms var(--ease-reveal, ease-out); }
+
+@media (prefers-reduced-motion: reduce) {
+  .bg-fill, .bg-balance-fill { transition: none; }
+}
+
+/* The form's category chips are radios: checked looks like a pressed .wp-chip. */
+.wp-chip[role="radio"][aria-checked="true"] { background: var(--color-text-primary); color: var(--color-background); }
