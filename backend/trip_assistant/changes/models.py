@@ -12,7 +12,7 @@ from typing import Literal, Optional
 
 from pydantic import Field
 
-from recommendation_system.schemas import Activity, Recommendation
+from recommendation_system.schemas import Activity, Day, Recommendation
 from recommendation_system.schemas.common import CamelModel, LatLngOut
 from recommendation_system.schemas.plan_edit import PlanEditRequest
 
@@ -164,6 +164,10 @@ class ChangeSet(CamelModel):
     discarded_at: Optional[datetime] = None
     undone_at: Optional[datetime] = None
     undone_by: Optional[str] = None
+    # Not the assistant's: a day planned again by the traveler (recommendation_system/api/regenerate_day.py), applied
+    # as it's made, with the days it writes. Undo puts back the days it replaced like any change's.
+    kind: Optional[Literal["regenerate_day"]] = None
+    replace_days: Optional[list[Day]] = None
 
     @property
     def replans(self) -> bool:

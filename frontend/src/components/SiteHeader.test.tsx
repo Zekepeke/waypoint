@@ -120,6 +120,7 @@ describe("SiteHeader", () => {
     ["/trips", "My Trips"],
     ["/trips/create", "Create Trip"],
     ["/browse", "Browse Trips"],
+    ["/game", "Play"],
   ])("marks the active route with aria-current: %s -> %s", (path, label) => {
     signedIn();
     setPathname(path);

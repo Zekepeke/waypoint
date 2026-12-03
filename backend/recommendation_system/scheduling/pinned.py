@@ -57,6 +57,14 @@ class FixedBlock:
     # "before": nothing else that day before it ends (a flight arriving on the trip's first day); "after": nothing
     # from when it starts (one leaving on the last day). Its stop keeps its own times either way.
     clears: Optional[Literal["before", "after"]] = None
+    # A stop already in the plan kept where it is when one day is planned again (scheduling/one_day.py): a traveler's
+    # own stop is planned around like a pinned item, and put back exactly as it was.
+    activity: Optional[Activity] = field(default=None, compare=False)
+    # A meal in itself (a restaurant booking, a kept restaurant stop): it is the meal whose window it starts in.
+    meal: bool = False
+
+    def is_meal_in(self, window: MealWindow) -> bool:
+        return self.meal and window.earliest <= self.start <= window.latest
 
     @property
     def busy_start(self) -> int:
@@ -100,6 +108,8 @@ def overlaps(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
 
 
 def pinned_activity(block: FixedBlock) -> Activity:
+    if block.activity is not None:
+        return block.activity.model_copy()
     return Activity(
         source="pinned",
         pinned_id=block.pinned_id,
@@ -310,8 +320,8 @@ def skipped_meal_warnings(day: Day, blocks: list[FixedBlock], config: Recommende
         lo, hi = window.earliest - EARLY_MEAL_MIN, window.latest + window.duration_min
         if any(a.is_meal and lo <= minutes(a.start_time) <= window.latest for a in day.activities):
             continue
-        if any(_in_cleared_time(window.earliest, window.latest, b) for b in blocks):
-            continue  # not there yet, or gone: not a meal the day skipped
+        if any(_in_cleared_time(window.earliest, window.latest, b) or b.is_meal_in(window) for b in blocks):
+            continue  # not there yet, or gone, or the item is that meal: not a meal the day skipped
         block = next((b for b in blocks if overlaps(b.start, b.end, lo, hi)), None)
         if block is not None:
             warnings.append(_skipped_meal(label, block))

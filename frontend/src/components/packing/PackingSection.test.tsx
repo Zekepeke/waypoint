@@ -80,6 +80,13 @@ describe("PackingSection", () => {
     expect(onDeleteCategory).toHaveBeenCalledWith(expect.objectContaining({ category: "Clothing" }));
   });
 
+  it("stays open in You when everything in it is checked off", () => {
+    renderSection("me", [item("board games", { assignee: "me", packedBy: { me: "2026-12-01T00:00:00Z" } })]);
+    expect(screen.getByText("All packed")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Collapse You" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("board games")).toBeInTheDocument();
+  });
+
   it("folds away and back open", async () => {
     const user = userEvent.setup();
     renderSection(EVERYONE, [item("socks", { assignee: EVERYONE })]);

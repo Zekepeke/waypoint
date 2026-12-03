@@ -4,7 +4,7 @@ isn't planned at 8 AM or 9 PM. Their own hours, when known, always win, and the 
 from datetime import datetime, timezone
 
 from recommendation_system.domain import Candidate, LatLng, Place
-from recommendation_system.engine import _give_usual_hours
+from recommendation_system.engine import give_usual_hours
 from recommendation_system.places.opening_hours import parse_opening_hours
 from recommendation_system.domain.candidate import ScoredCandidate
 from recommendation_system.schemas.conversion import to_recommendation
@@ -21,7 +21,7 @@ def museum(hours: str | None = None) -> Candidate:
 def test_a_museum_with_no_known_hours_is_visited_in_museum_hours(config):
     c = museum()
     assert c.place.is_open_for(MONDAY, 8 * 60, 10 * 60)  # unknown: treated as open, as before
-    _give_usual_hours([c], config)
+    give_usual_hours([c], config)
     assert not c.place.is_open_for(MONDAY, 8 * 60, 10 * 60)
     assert c.place.is_open_for(MONDAY, 11 * 60, 13 * 60)
     assert not c.place.is_open_for(MONDAY, 20 * 60, 22 * 60)
@@ -29,20 +29,20 @@ def test_a_museum_with_no_known_hours_is_visited_in_museum_hours(config):
 
 def test_a_places_own_hours_win_over_the_usual_ones(config):
     c = museum("Mo-Su 08:00-21:00")
-    _give_usual_hours([c], config)
+    give_usual_hours([c], config)
     assert c.place.usual_periods is None and c.place.is_open_for(MONDAY, 8 * 60, 10 * 60)
 
 
 def test_kinds_without_usual_hours_stay_open_whenever(config):
     place = Place(id="s", name="Statue", location=LatLng(0, 0), types=("monument",), primary_type="monument")
     c = Candidate(place, "landmark", "stop:0")
-    _give_usual_hours([c], config)
+    give_usual_hours([c], config)
     assert c.place.usual_periods is None and c.place.is_open_for(MONDAY, 21 * 60, 22 * 60)
 
 
 def test_the_usual_hours_are_never_stored_or_shown_as_the_places_hours(config):
     c = museum()
-    _give_usual_hours([c], config)
+    give_usual_hours([c], config)
     rec = to_recommendation(ScoredCandidate(c, 3.0, {}, []), datetime(2026, 10, 1, tzinfo=timezone.utc))
     assert rec.opening_hours is None and not rec.opening_periods
 

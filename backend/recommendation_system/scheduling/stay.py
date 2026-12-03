@@ -21,7 +21,8 @@ from recommendation_system.scheduling.context import PlanContext
 from recommendation_system.scheduling.day_clock import DayClock
 from recommendation_system.scheduling.regions import DayZone, plan_day_zones, zone_slack_km
 from recommendation_system.scheduling.timing import nearest_neighbor_order, sunday_weekday, visit_minutes
-from recommendation_system.schemas import Activity, Day, SectionOut
+from recommendation_system.scheduling.weather_rules import is_forecast, outdoor_share, rain_chance
+from recommendation_system.schemas import Activity, Day, DayReason, DayReasonCode, DayWeather, SectionOut
 
 
 Timed = tuple[list[Activity], list[ScoredCandidate], list[ScoredCandidate]]
@@ -30,6 +31,7 @@ Timed = tuple[list[Activity], list[ScoredCandidate], list[ScoredCandidate]]
 def time_stay_day(
     day: date, items: list[ScoredCandidate], ctx: PlanContext, meal_pool: Optional[list[ScoredCandidate]],
     pinned_meals: Optional[list[ScoredCandidate]] = None, pillar: Optional[ScoredCandidate] = None,
+    weather: Optional[DayWeather] = None,
 ) -> Timed:
     """(activities, placed, unplaced). Places that need a long wait to open are retried at the end.
 
@@ -37,7 +39,7 @@ def time_stay_day(
     rest took its hours: a museum at 10 after the morning went to towers), other orders are tried: the pillar first,
     waiting for it to open; or quick visits that fit before it opens, then the pillar, then the rest. The one that
     keeps the pillar and the most of the best places wins."""
-    plain = _time_in_order(day, nearest_neighbor_order(items), ctx, meal_pool, pinned_meals)
+    plain = _time_in_order(day, nearest_neighbor_order(items), ctx, meal_pool, pinned_meals, weather=weather)
     if pillar is None or pillar not in plain[2]:
         return plain
     saved = _meal_state(ctx, meal_pool, pinned_meals)
@@ -45,13 +47,13 @@ def time_stay_day(
     best_value = _value(plain, pillar)
     for order in _orders_around(pillar, items, ctx):
         saved.restore()
-        timed = _time_in_order(day, order, ctx, meal_pool, pinned_meals, wait_for=pillar)
+        timed = _time_in_order(day, order, ctx, meal_pool, pinned_meals, wait_for=pillar, weather=weather)
         if pillar not in timed[2] and _value(timed, pillar) > best_value:
             best_order, best_value = order, _value(timed, pillar)
     saved.restore()
     if best_order is None:
-        return _time_in_order(day, nearest_neighbor_order(items), ctx, meal_pool, pinned_meals)
-    return _time_in_order(day, best_order, ctx, meal_pool, pinned_meals, wait_for=pillar)
+        return _time_in_order(day, nearest_neighbor_order(items), ctx, meal_pool, pinned_meals, weather=weather)
+    return _time_in_order(day, best_order, ctx, meal_pool, pinned_meals, wait_for=pillar, weather=weather)
 
 
 def _value(timed: Timed, pillar: ScoredCandidate) -> tuple[bool, int, float]:
@@ -99,10 +101,11 @@ def _meal_state(ctx: PlanContext, meal_pool: Optional[list[ScoredCandidate]],
 def _time_in_order(
     day: date, order: list[ScoredCandidate], ctx: PlanContext, meal_pool: Optional[list[ScoredCandidate]],
     pinned_meals: Optional[list[ScoredCandidate]], wait_for: Optional[ScoredCandidate] = None,
+    weather: Optional[DayWeather] = None,
 ) -> Timed:
     """Visits in `order`; one that would mean a long wait to open is retried at the end, except `wait_for` (a
     pillar placed where it should go), which is waited for."""
-    day_clock = DayClock(day, ctx, meal_pool, pinned_meals)
+    day_clock = DayClock(day, ctx, meal_pool, pinned_meals, weather)
     day_clock.start_day(order[0].place.location if order else None)
     placed: list[ScoredCandidate] = []
     deferred: list[ScoredCandidate] = []
@@ -142,8 +145,10 @@ class _DayGroups:
     """Which places go on which day, checked for feasibility with placeholder meals.
     A place only joins a day whose zone reaches it, so days stay in their part of the city."""
 
-    def __init__(self, dates: list[date], zones: list[DayZone], slack_km: float, ctx: PlanContext) -> None:
+    def __init__(self, dates: list[date], zones: list[DayZone], slack_km: float, ctx: PlanContext,
+                 weathers: Optional[list[Optional[DayWeather]]] = None) -> None:
         self.dates = dates
+        self.weathers = weathers or [None] * len(dates)
         self.zones = zones
         self.slack_km = slack_km
         self.ctx = ctx
@@ -161,14 +166,16 @@ class _DayGroups:
         """Re-time day i, keep what fits, return what doesn't. The day's pillar is the last thing to go: its weakest
         other places make way for it first."""
         pillar = self.zones[i].pillar
-        _, placed, unplaced = time_stay_day(self.dates[i], self.groups[i], self.ctx, None, pillar=pillar)
+        _, placed, unplaced = time_stay_day(self.dates[i], self.groups[i], self.ctx, None, pillar=pillar,
+                                            weather=self.weathers[i])
         if pillar is not None and pillar in unplaced:
             group = list(self.groups[i])
             for weakest in evictable(group, pillar):
                 if weakest is pillar:
                     break
                 group.remove(weakest)
-                _, kept, left = time_stay_day(self.dates[i], group, self.ctx, None, pillar=pillar)
+                _, kept, left = time_stay_day(self.dates[i], group, self.ctx, None, pillar=pillar,
+                                              weather=self.weathers[i])
                 if pillar in kept:
                     placed, unplaced = kept, [sc for sc in self.groups[i] if sc not in kept]
                     break
@@ -184,7 +191,7 @@ class _DayGroups:
         if not must and not self.zones[i].reaches(sc.place.location, self.slack_km):
             return False
         _, placed, unplaced = time_stay_day(self.dates[i], self.groups[i] + [sc], self.ctx, None,
-                                            pillar=self.zones[i].pillar)
+                                            pillar=self.zones[i].pillar, weather=self.weathers[i])
         if unplaced:
             return False
         self.groups[i] = placed
@@ -206,7 +213,8 @@ class _DayGroups:
             group = self.groups[i] + [sc]
             for weakest in evictable(group, self.zones[i].pillar):
                 group.remove(weakest)
-                _, placed, unplaced = time_stay_day(self.dates[i], group, self.ctx, None, pillar=self.zones[i].pillar)
+                _, placed, unplaced = time_stay_day(self.dates[i], group, self.ctx, None, pillar=self.zones[i].pillar,
+                                                    weather=self.weathers[i])
                 if not unplaced:
                     self.groups[i] = placed
                     return True
@@ -261,6 +269,49 @@ def _days_their_pillars_are_open(zones: list[DayZone], dates: list[date]) -> lis
     return zones
 
 
+def _drier_days_for_outdoor_zones(zones: list[DayZone], dates: list[date], weathers: list[Optional[DayWeather]],
+                                  ctx: PlanContext) -> list[DayZone]:
+    """A date the forecast says will rain (swap_rain_chance or more) trades its day for the day of a drier forecast
+    date at the same stop that is more indoors, the most outdoor rainy dates first. Run after
+    _days_their_pillars_are_open and never undoing it: both pillars, and every must-visit picked, must be open on
+    their new dates, nor _best_zones_to_longest_days: only days of the same length trade (a day the traveler lands
+    keeps its lighter section). Typical days (no forecast) never trade, nor does a date with a pinned item."""
+    cfg = ctx.config
+    threshold = cfg.weather.swap_rain_chance
+    zones = list(zones)
+
+    def movable(i: int) -> bool:
+        return is_forecast(weathers[i]) and dates[i] not in ctx.fixed_blocks
+
+    def open_on(zone: DayZone, d: date) -> bool:
+        return _open_that_day(zone.pillar, d) and all(_open_that_day(sc, d) for sc in zone.picks if sc.candidate.must_visit)
+
+    def share(i: int) -> float:
+        return outdoor_share(zones[i].picks, cfg)
+
+    rainy = sorted((i for i in range(len(dates)) if movable(i) and rain_chance(weathers[i]) >= threshold),
+                   key=lambda i: (-share(i), -rain_chance(weathers[i]), i))
+    traded: set[int] = set()
+    for i in rainy:
+        if i in traded or share(i) == 0:
+            continue
+        drier = [j for j in range(len(dates))
+                 if j != i and j not in traded and movable(j) and rain_chance(weathers[j]) < threshold
+                 and ctx.wake_on(dates[j]) == ctx.wake_on(dates[i])  # never onto a shorter landing day
+                 and share(j) < share(i) and open_on(zones[i], dates[j]) and open_on(zones[j], dates[i])]
+        if not drier:
+            continue
+        j = max(drier, key=lambda j: (share(i) - share(j), -rain_chance(weathers[j]), -j))
+        zones[i], zones[j] = zones[j], zones[i]
+        traded |= {i, j}
+        ctx.weather_swaps[dates[i]], ctx.weather_swaps[dates[j]] = dates[j], dates[i]
+        moved = DayReason(code=DayReasonCode.RAIN_MOVED, params={
+            "from": dates[i].isoformat(), "to": dates[j].isoformat(), "chance": round(rain_chance(weathers[i]))})
+        for d in (dates[i], dates[j]):
+            ctx.day_reasons.setdefault(d, []).append(moved)
+    return zones
+
+
 def evictable(group: list[ScoredCandidate], pillar: Optional[ScoredCandidate]) -> list[ScoredCandidate]:
     """What a day can drop to make way for a must-visit: its other places, weakest first, the pillar last."""
     others = [sc for sc in group if not sc.candidate.must_visit]
@@ -299,7 +350,10 @@ def plan_stay(
     per_day = ctx.activities_per_day
     zones = plan_day_zones(activities, bubbles, len(dates), per_day, ctx.config)
     zones = _days_their_pillars_are_open(_best_zones_to_longest_days(zones, dates, ctx), dates)
-    plan = _DayGroups(dates, zones, zone_slack_km(bubbles), ctx)
+    weathers = [ctx.weather_on(stop.index, d) for d in dates]
+    if any(weathers):
+        zones = _drier_days_for_outdoor_zones(zones, dates, weathers, ctx)
+    plan = _DayGroups(dates, zones, zone_slack_km(bubbles), ctx, weathers)
 
     leftovers = [sc for i in range(len(dates)) for sc in plan.retime(i)]
     for sc in sorted(leftovers, key=lambda s: (not s.candidate.must_visit, s.rank)):
@@ -325,7 +379,8 @@ def plan_stay(
     days: list[Day] = []
     for i, d in enumerate(dates):
         group = list(plan.groups[i])
-        acts, placed, unplaced = time_stay_day(d, group, ctx, meals, pinned[i], pillar=zones[i].pillar)
+        acts, placed, unplaced = time_stay_day(d, group, ctx, meals, pinned[i], pillar=zones[i].pillar,
+                                               weather=weathers[i])
         # Real meals can take longer to reach than the placeholders used so far: make way for must-visits.
         for weakest in evictable(group, zones[i].pillar):
             if not any(sc.candidate.must_visit for sc in unplaced):
@@ -336,15 +391,21 @@ def plan_stay(
                 if m.place.id in eaten:
                     m.status, m.scheduled_date = "suggested", None
             group.remove(weakest)
-            acts, placed, unplaced = time_stay_day(d, group, ctx, meals, pinned[i], pillar=zones[i].pillar)
+            acts, placed, unplaced = time_stay_day(d, group, ctx, meals, pinned[i], pillar=zones[i].pillar,
+                                                   weather=weathers[i])
         for sc in placed:
             sc.status = "scheduled"
             sc.scheduled_date = d.isoformat()
         zone = zones[i]
-        days.append(Day(date=d, day_index=day_index_start + i, kind="explore",
+        reasons = [*ctx.day_reasons.get(d, []), *ctx.rule_reasons.get(d, []), *ctx.placement_reasons.get(d, [])]
+        if weathers[i] is not None and weathers[i].source == "typical":  # planned by what the date is usually like
+            reasons.append(DayReason(code=DayReasonCode.TYPICAL_WEATHER))
+        days.append(Day(date=d, day_index=day_index_start + i, kind="explore", reasons=reasons,
                         stop_index=stop.index, stop_name=stop.name, activities=acts,
                         pillar_place_id=zone.pillar.place.id if zone.pillar else None,
                         pillar_name=zone.pillar.place.name if zone.pillar else None,
                         section=SectionOut(bubbles=zone.bubbles, places=len(zone.places),
-                                           reach_km=round(zone.reach_km, 2)) if zone.pillar else None))
+                                           reach_km=round(zone.reach_km, 2)) if zone.pillar else None,
+                        # the weather it was planned with, kept so one day can be planned again from it
+                        weather=weathers[i].model_copy(deep=True) if weathers[i] is not None else None))
     return days

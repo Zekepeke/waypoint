@@ -32,6 +32,7 @@ from recommendation_system.scheduling.pinned import (
     pinned_activity,
 )
 from recommendation_system.scheduling.timing import (
+    clock,
     earliest_open,
     sunday_weekday,
     placeholder_meal,
@@ -40,7 +41,8 @@ from recommendation_system.scheduling.timing import (
     travel_minutes,
     visit_minutes,
 )
-from recommendation_system.schemas import Activity
+from recommendation_system.scheduling.weather_rules import is_outdoor, needs_daylight, rainy_windows, sunset_minutes
+from recommendation_system.schemas import Activity, DayReason, DayReasonCode, DayWeather
 
 
 
@@ -48,7 +50,7 @@ from recommendation_system.schemas import Activity
 class DayClock:
     def __init__(
         self, day: date, ctx: PlanContext, meal_pool: Optional[list[ScoredCandidate]],
-        pinned_meals: Optional[list[ScoredCandidate]] = None,
+        pinned_meals: Optional[list[ScoredCandidate]] = None, weather: Optional[DayWeather] = None,
     ) -> None:
         self.day = day
         self.t = ctx.wake_on(day)  # later on a day the traveler lands
@@ -56,13 +58,58 @@ class DayClock:
         self.ctx = ctx
         self.meal_pool = meal_pool  # None = feasibility check / on the road: placeholder meals
         self.pinned_meals = pinned_meals or []  # must-visit restaurants/cafes: eaten at the first meal they're open for
-        # The day's meals, without those already over when it starts (a day that starts at 3 PM has only dinner).
-        self.pending = [(label, w) for label, w in ctx.meal_windows() if w.latest >= self.t]
+        # The day's meals, without those already over when it starts (a day that starts at 3 PM has only dinner),
+        # and without one a pinned or kept restaurant in its window already is: no second one is planned.
+        self.pending = [(label, w) for label, w in ctx.meal_windows()
+                        if w.latest >= self.t and not any(b.is_meal_in(w) for b in ctx.fixed_blocks.get(day, ()))]
         self.first_meal = ctx.meal_windows()[0][0]  # breakfast: had first thing, when the day starts in time for it
         self.activities: list[Activity] = []
         self.has_stop = False
         self.blocks: list[FixedBlock] = list(ctx.fixed_blocks.get(day, ()))  # still ahead today, in time order
         self.venues: tuple[FixedBlock, ...] = tuple(self.blocks)
+        # The day's weather (weather_rules.py): outdoor places stay out of a forecast's rainy hours, and places that
+        # need daylight end before sunset. Without weather, nothing changes.
+        self.rain = rainy_windows(weather)
+        sunset = sunset_minutes(weather)
+        self.sunset = sunset
+        self.daylight_end = sunset - ctx.config.weather.daylight_margin_min if sunset is not None else None
+        # Why the day came out as it did, noted as the clock decides (schemas/day_reasons.py): what rain or sunset
+        # changed, kept from every clock of the date; what was placed anyway, only from its last clock (the plan's).
+        self.rule_reasons = ctx.rule_reasons.setdefault(day, [])
+        self.placement_reasons: list[DayReason] = []
+        ctx.placement_reasons[day] = self.placement_reasons
+
+    def _note(self, reason: DayReason) -> None:
+        noted = self.placement_reasons if reason.code == DayReasonCode.MUST_VISIT_IN_RAIN else self.rule_reasons
+        if reason not in noted:
+            noted.append(reason)
+
+    def _note_weather(self, sc: ScoredCandidate, arrive: int, duration: int, limit: int, weather_limit: int,
+                      blocked: list[tuple[int, int]], start: Optional[int]) -> None:
+        """When rain or daylight changed when sc could be visited (or whether it could), say so."""
+        step = self.ctx.config.schedule.open_check_step_min
+        plain = earliest_open(sc, self.day, arrive, duration, limit, step)
+        if plain == start:
+            return
+        if blocked and earliest_open(sc, self.day, arrive, duration, limit, step, blocked) != plain:
+            self._note(DayReason(code=DayReasonCode.RAIN_INDOOR_HOURS,
+                                 params={"from": clock(self.rain[0][0]), "to": clock(self.rain[-1][1])}))
+        if weather_limit < limit and self.sunset is not None and \
+                earliest_open(sc, self.day, arrive, duration, weather_limit, step) != plain:
+            self._note(DayReason(code=DayReasonCode.SUNSET, params={"time": clock(self.sunset)}))
+
+    # -- weather --
+
+    def _weather_limits(self, sc: ScoredCandidate, limit: int) -> tuple[int, list[tuple[int, int]]]:
+        """The latest sc may end given daylight, and the windows it can't overlap (rain). A must-visit is exempt from
+        both: the traveler asked for it (an observation deck at night is still worth it), so it's never dropped."""
+        cfg = self.ctx.config
+        if sc.candidate.must_visit:
+            return limit, []
+        if self.daylight_end is not None and needs_daylight(sc, cfg):
+            limit = min(limit, self.daylight_end)
+        blocked = self.rain if self.rain and is_outdoor(sc, cfg) else []
+        return limit, blocked
 
     # -- pinned items --
 
@@ -99,7 +146,8 @@ class DayClock:
                               cfg.travel.round_to_min)
             limit = latest_end if nxt is None else min(
                 latest_end, nxt.busy_start - travel_minutes(sc.place.location, nxt.location, cfg))
-            start = earliest_open(sc, self.day, arrive, duration, limit, cfg.schedule.open_check_step_min)
+            limit, blocked = self._weather_limits(sc, limit)
+            start = earliest_open(sc, self.day, arrive, duration, limit, cfg.schedule.open_check_step_min, blocked)
             if start is not None and (max_wait is None or start - arrive <= max_wait):
                 return True
         return False
@@ -326,7 +374,11 @@ class DayClock:
             meal_room = self._meal_room_before_next_block(sc.place.location)
             if meal_room is not None:
                 limit = min(limit, meal_room)
-            start = earliest_open(sc, self.day, arrive, duration, limit, cfg.schedule.open_check_step_min)
+            weather_limit, blocked = self._weather_limits(sc, limit)
+            start = earliest_open(sc, self.day, arrive, duration, weather_limit, cfg.schedule.open_check_step_min,
+                                  blocked)
+            if blocked or weather_limit < limit:
+                self._note_weather(sc, arrive, duration, limit, weather_limit, blocked, start)
             if start is not None and (max_wait is None or start - arrive <= max_wait):
                 break
             # A meal still to be had before the item keeps the clock before it: something else may fit there yet
@@ -335,6 +387,9 @@ class DayClock:
                     sc, duration, latest_end, max_wait):
                 return None
             self._attend_next_block()
+        if sc.candidate.must_visit and self.rain and is_outdoor(sc, cfg) and any(
+                start < end and begin < start + duration for begin, end in self.rain):
+            self._note(DayReason(code=DayReasonCode.MUST_VISIT_IN_RAIN, params={"place": sc.place.name}))
         self.activities.append(to_activity(sc, start, start + duration, travel))
         self.t = start + duration
         self.location = sc.place.location

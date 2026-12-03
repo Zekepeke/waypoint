@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Iterable, Optional, Sequence, Union
 
 from google.cloud.firestore import Client as FirestoreClient
@@ -32,7 +32,7 @@ from app.errors import (
 from app.repositories import trip_history as history
 from app.repositories import trip_versions as versions
 from app.repositories.trips import TRIPS
-from app.services.weather import WeatherService
+from app.services.weather import WeatherService, in_forecast_range
 from app.services.wikipedia import WikipediaService
 from recommendation_system import engine, search
 from recommendation_system.budget import LiveCosts, lodging_for, side_trips_with_fares, summarize, with_estimates
@@ -73,6 +73,8 @@ logger = logging.getLogger(__name__)
 
 # Longest the weather, or place details missing from a saved plan, may hold up a plan read (seconds).
 WEATHER_BUDGET_S = 2.5
+# Weather the planner uses (rain, daylight): asked for before planning, so it waits at most this long for it.
+WEATHER_PLAN_BUDGET_S = 4.0
 # Longest weather, photos and place details may hold up a generation's response (seconds). Generation's target is
 # 5 s end to end, and search alone takes up to 4.25 s. Whatever isn't in by then keeps going after the response
 # and is in the saved plan, which the planning page fetches right after showing the one it was handed.
@@ -150,6 +152,22 @@ async def flush_pending_saves() -> None:
         await asyncio.wait(tasks, timeout=SAVE_WAIT_S)
 
 
+def stored_stops(latest: dict[str, Any]) -> list[ResolvedStop]:
+    """The plan's stops as generation/latest keeps them."""
+    return [
+        ResolvedStop(index=s["index"], query=s["query"], name=s["name"], place_id=s.get("placeId"),
+                     location=LatLng(s["location"]["lat"], s["location"]["lng"]), radius_km=s["radiusKm"],
+                     bubble_count=s.get("bubbles", 0), country_code=s.get("countryCode"))
+        for s in latest.get("stops", [])
+    ]
+
+
+def stored_bubbles(latest: dict[str, Any]) -> list[Bubble]:
+    """The search bubbles generation/latest keeps (each stop's areas, which days' sections are made of)."""
+    return [Bubble(b["index"], b["stopIndex"], LatLng(b["lat"], b["lng"]), b["radiusKm"])
+            for b in latest.get("bubbles", [])]
+
+
 def _stored_pool(
     db: FirestoreClient, trip_id: str, fingerprint: str, activity_types: list[str],
 ) -> Optional[tuple[SearchPool, list[str]]]:
@@ -164,15 +182,9 @@ def _stored_pool(
         return None
     if "mustVisitPlaceIds" not in latest and (latest.get("request") or {}).get("mustVisit"):
         return None  # searched before the planner kept which place each must-visit became: search once more
-    stops = [
-        ResolvedStop(index=s["index"], query=s["query"], name=s["name"], place_id=s.get("placeId"),
-                     location=LatLng(s["location"]["lat"], s["location"]["lng"]), radius_km=s["radiusKm"],
-                     bubble_count=s.get("bubbles", 0), country_code=s.get("countryCode"))
-        for s in latest.get("stops", [])
-    ]
+    stops = stored_stops(latest)
     legs = [RouteLeg(distance_km=l["distanceKm"], duration_min=l["durationMin"]) for l in latest.get("routeLegs", [])]
-    bubbles = [Bubble(b["index"], b["stopIndex"], LatLng(b["lat"], b["lng"]), b["radiusKm"])
-               for b in latest.get("bubbles", [])]
+    bubbles = stored_bubbles(latest)
     candidates = [candidate_from_recommendation(r) for r in repo.load_recommendations(db, trip_id)]
     # The must-visits the search had to leave out stay left out while the search is reused (a trip's stops and
     # distances are part of the fingerprint, so what made them unusable hasn't changed).
@@ -342,7 +354,8 @@ async def generate_for_trip(
     lap("stored_pool")
 
     try:
-        result = await engine.generate(request, client, config, pool=pool, now=now, pinned=pinned)
+        result = await engine.generate(request, client, config, pool=pool, now=now, pinned=pinned,
+                                       weather=_weather_for_planning(weather_service, request, now))
     except _TRAVELERS_TO_FIX:
         raise  # a 422 that says what to change
     except Exception as exc:
@@ -473,6 +486,29 @@ async def generate_for_trip(
     return response
 
 
+def _weather_for_planning(
+    weather_service: Optional[WeatherService], request: GenerateRequest, now: datetime,
+) -> Optional[engine.WeatherFetch]:
+    """Each of the pool's stops' weather on the trip's dates, for the planner (engine.generate asks once the stops are
+    known). Capped at WEATHER_PLAN_BUDGET_S; if it fails or runs long the trip is planned without weather, exactly as
+    before weather was used. Weather never changes the search or a place's score."""
+    if weather_service is None or not weather_service.is_configured():
+        return None
+    dates = [request.start_date + timedelta(days=i) for i in range(request.day_count)]
+
+    async def fetch(pool: SearchPool) -> engine.WeatherByStop:
+        stops = [StopOut(index=s.index, query=s.query, name=s.name, location=LatLngOut(lat=s.location.lat,
+                         lng=s.location.lng), radius_km=s.radius_km) for s in pool.stops]
+        try:
+            return await asyncio.wait_for(weather_service.weather_by_stop(stops, dates, now.date()),
+                                          WEATHER_PLAN_BUDGET_S)
+        except Exception as exc:
+            logger.warning("Weather for planning failed or ran long; planning without it: %r", exc)
+            return {}
+
+    return fetch
+
+
 def _with_pinned(result: GenerationResult, pinned: Sequence[FixedBlock], config: RecommenderConfig) -> None:
     """Pinned items on the plan's travel days (driving, transit, the way home), which the planner doesn't walk with a
     day clock: each goes into its day at its time as adding it did (scheduling/pinned.py), the places it overlaps back
@@ -532,8 +568,10 @@ def _details_found(days: list[Day], places: Iterable[Recommendation]) -> dict[st
 
 
 def _weather_filled(days: list[Day]) -> int:
-    """How much weather the days carry (days, hourly forecasts, visits): it grows when a read fills some in."""
+    """How much weather the days carry (days, hourly forecasts, forecasts in place of typical days, visits): it grows
+    when a read fills some in."""
     return sum((d.weather is not None) + bool(d.weather and d.weather.hourly_forecast)
+               + bool(d.weather and d.weather.source == "forecast")
                + (d.transit_weather is not None) + sum(a.weather is not None for a in d.activities) for d in days)
 
 
@@ -911,6 +949,8 @@ async def get_plan_for_trip(
                 d.weather is None
                 or not d.weather.hourly_forecast
                 or any(a.weather is None for a in d.activities if a.start_time)
+                # stored as typical, and now the forecast reaches it
+                or (d.weather.source == "typical" and in_forecast_range(d.date, today))
             )
             for d in days
         )

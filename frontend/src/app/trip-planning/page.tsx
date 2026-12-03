@@ -117,7 +117,7 @@ import TripUnavailable from "@/components/TripUnavailable";
 import { useAuth } from "@/context/AuthContext";
 import { routes } from "@/lib/routes";
 import CopyTripDialog from "@/components/CopyTripDialog";
-import { DayWeatherTile, ActivityWeatherTile } from "@/components/WeatherTile";
+import { DayWeatherTile, ActivityWeatherTile, WeatherConditionIcon, formatTemp } from "@/components/WeatherTile";
 import PlaceImage from "@/components/PlaceImage";
 import SuggestedPlacesPanel from "@/components/planning/SuggestedPlacesPanel";
 import PersonalPlanDay from "@/components/planning/PersonalPlanDay";
@@ -128,6 +128,9 @@ import SuggestionVoteButtons from "@/components/planning/SuggestionVoteButtons";
 import PlanRetryAlert from "@/components/planning/PlanRetryAlert";
 import FlaggedPinnedItems from "@/components/planning/FlaggedPinnedItems";
 import NearbyEventsDialog from "@/components/events/NearbyEventsDialog";
+import DayReasons from "@/components/planning/DayReasons";
+import RegenerateDayControl, { type RegenerationPreview } from "@/components/planning/RegenerateDayControl";
+import RegenerateDayBanner, { RegenerateUndoToast } from "@/components/planning/RegenerateDayBanner";
 import ImportBookingDialog from "@/components/bookings/ImportBookingDialog";
 import BookingDetails from "@/components/bookings/BookingDetails";
 import {
@@ -487,6 +490,8 @@ function TripPlanningContent({
   // An assistant change shown on the itinerary and map before it's applied ("Preview on trip"); editing is off
   // meanwhile, so what's previewed is what Apply writes.
   const [previewChange, setPreviewChange] = useState<AssistantChangeSet | null>(null);
+  const [regen, setRegen] = useState<RegenerationPreview | null>(null); // a regenerated day being previewed (Story 11)
+  const [regenUndo, setRegenUndo] = useState<{ changeId: string; dayLabel: string } | null>(null);
   const assistantRef = useRef<AssistantPanelHandle>(null);
   // Places an applied assistant change added, moved or retimed: their cards are highlighted for a few seconds.
   const [changedIds, setChangedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -1590,7 +1595,7 @@ function TripPlanningContent({
   }, [tripId, myRole, router]);
 
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
-  const canEditPlan = (!tripId || canEditMustVisit) && previewChange === null && versionPreview === null;
+  const canEditPlan = (!tripId || canEditMustVisit) && previewChange === null && versionPreview === null && regen === null;
   // Someone who can only look at the trip (a visitor, a shared link): nothing they do is saved, so no save status.
   const viewOnly = Boolean(tripId) && !canEditMustVisit;
   // The group budget (Story S3-6): a member logs what they spent at a stop from its card, and sees what the group
@@ -1618,14 +1623,14 @@ function TripPlanningContent({
     if (finishedForMe && tripId) router.replace(`/trip-album?id=${encodeURIComponent(tripId)}`);
   }, [finishedForMe, tripId, router]);
   const previewSource = React.useMemo(
-    () => previewChange ?? (versionPreview ? { preview: { days: versionPreview.days } } : null),
-    [previewChange, versionPreview]
+    () => previewChange ?? regen?.result ?? (versionPreview ? { preview: { days: versionPreview.days } } : null),
+    [previewChange, regen, versionPreview]
   );
   const preview = React.useMemo(
     () => (previewSource ? previewLocations(locations, previewSource) : null),
     [locations, previewSource]
   );
-  const previewTags = previewChange ? PREVIEW_TAG : VERSION_TAG;
+  const previewTags = previewChange || regen ? PREVIEW_TAG : VERSION_TAG;
 
   // A version being previewed is compared with the trip again when the trip changes (another member's edit, or a
   // restore here that hit a conflict); a version that's gone, or is now the trip itself, ends the preview.
@@ -1670,6 +1675,7 @@ function TripPlanningContent({
         dayTitle: day.dayTitle,
         dayDate: day.dayDate,
         dayWeather: day.dayWeather,
+        dayReasons: day.dayReasons,
         locations: visits,
         totalStops: visits.length,
         planDate: day.planDate,
@@ -4087,6 +4093,14 @@ function TripPlanningContent({
                   </div>
                 )}
 
+                {regen && !previewChange && (
+                  <RegenerateDayBanner tripId={tripId!} preview={regen} onPreview={setRegen} onCancel={() => setRegen(null)}
+                    onApplied={(changeId) => { setRegenUndo({ changeId, dayLabel: regen.dayLabel }); setRegen(null); void refreshWorkspaceRef.current?.({ force: true }); }} />
+                )}
+                {regenUndo && tripId && (
+                  <RegenerateUndoToast tripId={tripId} changeId={regenUndo.changeId} dayLabel={regenUndo.dayLabel}
+                    onDone={() => setRegenUndo(null)} onUndone={() => void refreshWorkspaceRef.current?.({ force: true })} />
+                )}
                 {previewChange && (
                   // Above the day cards (z-20): they scroll under it, and a focused day's tall card would hide its buttons
                   <div className="sticky top-0 z-20 rounded-xl border border-ink bg-panel p-3 shadow-md" role="status">
@@ -4210,7 +4224,8 @@ function TripPlanningContent({
                         id={`plan-day-${dayGroup.dayNumber}`}
                         className="space-y-3 scroll-mt-4 min-w-0"
                       >
-                        {/* Sticky header for each day with increased height, day traversal controls, and weather below title */}
+                        {/* A thin sticky strip marks each day while scrolling (click it to focus the day, or back to
+                            all days); the day's weather, events and hotel sit in a card under it that scrolls away. */}
                         <header
                           onDragOver={(event) => dragOverSlot(event, dayGroup.dayNumber, 0)}
                           onDrop={dropOnSlot}
@@ -4226,7 +4241,7 @@ function TripPlanningContent({
                           aria-label={`${dayGroup.dayTitle}: ${
                             isFiltered ? "Click to view all days" : "Click to focus Day " + dayGroup.dayNumber
                           }`}
-                          className={`sticky top-0 z-10 bg-surface rounded-(--radius-md) p-3.5 sm:p-4 border flex flex-col gap-2 min-h-[72px] justify-center transition-colors cursor-pointer hover:border-amber w-full min-w-0 overflow-hidden ${
+                          className={`sticky top-0 z-10 bg-surface/95 backdrop-blur-sm rounded-(--radius-md) px-3 py-1.5 border flex items-center gap-2 transition-colors cursor-pointer hover:border-amber w-full min-w-0 overflow-hidden ${
                             dragging && dropAt?.dayNumber === dayGroup.dayNumber && dropAt.index === 0
                               ? "border-amber"
                               : isFiltered
@@ -4234,81 +4249,84 @@ function TripPlanningContent({
                                 : "border-(--color-border-strong)"
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-3 min-w-0">
-                            <div className="min-w-0 flex items-center gap-2">
-                              <div className="min-w-0">
-                                <h2 className="font-display text-lg font-semibold tracking-tight text-ink leading-tight truncate">
-                                  {dayGroup.dayTitle}
-                                </h2>
-                                {/* The day's date and how many stops it has, on one line under its name */}
-                                <p className="text-[11px] text-muted truncate mt-0.5 font-medium">
-                                  {[dayGroup.dayDate, `${stopCount(dayGroup)} ${stopCount(dayGroup) === 1 ? "stop" : "stops"}`]
-                                    .filter(Boolean).join(" · ")}
-                                </p>
-                              </div>
-                            </div>
+                          <h2 className="font-display text-sm font-semibold tracking-tight text-ink leading-tight truncate min-w-0">
+                            {dayGroup.dayTitle}
+                          </h2>
+                          {/* The day's date and how many stops it has, beside its name */}
+                          <p className="text-[11px] text-muted truncate font-medium flex-1 min-w-0">
+                            {[dayGroup.dayDate, `${stopCount(dayGroup)} ${stopCount(dayGroup) === 1 ? "stop" : "stops"}`]
+                              .filter(Boolean).join(" · ")}
+                          </p>
+                          {!communityView && dayGroup.dayWeather?.maxTemperature != null && (
+                            <span
+                              className="flex items-center gap-1 text-xs font-semibold text-ink shrink-0"
+                              title={dayGroup.dayWeather.condition ?? undefined}
+                            >
+                              <WeatherConditionIcon condition={dayGroup.dayWeather.condition || "Clear"} size={14} className="text-amber" />
+                              {formatTemp(dayGroup.dayWeather.maxTemperature, activeTempUnit)}
+                            </span>
+                          )}
+                        </header>
 
-                            <div className="flex items-center gap-2 shrink-0">
-                              {canEditMustVisit && !communityView && dayGroup.planDate && (
+                        {/* The day's details: its weather, events nearby and the night's hotel. Not sticky. */}
+                        {!communityView && (
+                          <div className="rounded-(--radius-md) border border-border bg-surface p-3 flex flex-col gap-2 min-w-0 overflow-hidden">
+                            <div className="flex items-start justify-between gap-2 min-w-0">
+                              <div className={isFiltered ? "w-full min-w-0 overflow-hidden" : "flex items-center gap-2 flex-wrap min-w-0"}>
+                                <DayWeatherTile
+                                  weather={dayGroup.dayWeather}
+                                  variant={isFiltered ? "detailed" : "compact"}
+                                  unit={activeTempUnit}
+                                />
+                                {!isFiltered && dayGroup.dayWeather?.condition && (
+                                  <span className="text-xs text-muted font-medium capitalize hidden sm:inline">
+                                    {dayGroup.dayWeather.condition}
+                                  </span>
+                                )}
+                              </div>
+                              {canEditMustVisit && dayGroup.planDate && (
                                 <Button
                                   size="sm"
                                   variant="secondary"
+                                  className="shrink-0"
                                   aria-label={`Events near ${dayGroup.dayTitle}`}
-                                  onClick={(event) => {
-                                    event.stopPropagation();
+                                  onClick={() =>
                                     setEventsDay({
                                       date: dayGroup.planDate!,
                                       label: [dayGroup.dayTitle, dayGroup.dayDate].filter(Boolean).join(" · "),
-                                    });
-                                  }}
-                                  onKeyDown={(event) => event.stopPropagation()}
+                                    })
+                                  }
                                 >
                                   Events
                                 </Button>
                               )}
+                              {canEditPlan && tripId && !communityView && dayGroup.kind === "explore" && loadedTrip?.tripType !== "road_trip" && (
+                                <RegenerateDayControl tripId={tripId} day={dayGroup} onPreview={setRegen} />
+                              )}
                             </div>
-                          </div>
-
-                          {/* Weather of the day sitting below the day numbering title */}
-                          {!communityView && (
-                          <div className={isFiltered ? "w-full min-w-0 overflow-hidden" : "flex items-center gap-2 flex-wrap min-w-0"}>
-                            <DayWeatherTile
-                              weather={dayGroup.dayWeather}
-                              variant={isFiltered ? "detailed" : "compact"}
-                              unit={activeTempUnit}
+                            <DayReasons reasons={dayGroup.dayReasons} planDate={dayGroup.planDate} />
+                            <DayAccommodationBar
+                              dayNumber={dayGroup.dayNumber}
+                              totalDays={dayGroups.length}
+                              dayTitle={dayGroup.dayTitle}
+                              dayDate={dayGroup.dayDate}
+                              hotel={getHotelForDay(dayGroup)}
+                              unavailable={hotelsUnavailableForDay(dayGroup.dayNumber)}
+                              hotelResponse={isRoadTripHotels ? stayForDayNumber(dayGroup.dayNumber)?.hotels : loadedTrip?.hotelOptions}
+                              destinationCity={stayForDayNumber(dayGroup.dayNumber)?.name ?? (getDayCity(dayGroup, loadedTrip) || loadedTrip?.primaryDestination)}
+                              onHotelSelect={(hotel) => handleHotelSelectForDay(dayGroup.dayNumber, hotel)}
+                              booked={dayGroup.planDate ? bookedHotels.get(dayGroup.planDate) ?? null : null}
+                              onRemoveBooking={
+                                tripId && canEditPlan && dayGroup.planDate && bookedHotels.get(dayGroup.planDate)
+                                  ? () => {
+                                      const stay = bookedHotels.get(dayGroup.planDate!)!;
+                                      void removePinned(stay.id, stay.name);
+                                    }
+                                  : undefined
+                              }
                             />
-                            {!isFiltered && dayGroup.dayWeather?.condition && (
-                              <span className="text-xs text-muted font-medium capitalize hidden sm:inline">
-                                {dayGroup.dayWeather.condition}
-                              </span>
-                            )}
                           </div>
-                          )}
-
-                          {/* Daily Hotel / Accommodation on the top bar */}
-                          {!communityView && (
-                          <DayAccommodationBar
-                            dayNumber={dayGroup.dayNumber}
-                            totalDays={dayGroups.length}
-                            dayTitle={dayGroup.dayTitle}
-                            dayDate={dayGroup.dayDate}
-                            hotel={getHotelForDay(dayGroup)}
-                            unavailable={hotelsUnavailableForDay(dayGroup.dayNumber)}
-                            hotelResponse={isRoadTripHotels ? stayForDayNumber(dayGroup.dayNumber)?.hotels : loadedTrip?.hotelOptions}
-                            destinationCity={stayForDayNumber(dayGroup.dayNumber)?.name ?? (getDayCity(dayGroup, loadedTrip) || loadedTrip?.primaryDestination)}
-                            onHotelSelect={(hotel) => handleHotelSelectForDay(dayGroup.dayNumber, hotel)}
-                            booked={dayGroup.planDate ? bookedHotels.get(dayGroup.planDate) ?? null : null}
-                            onRemoveBooking={
-                              tripId && canEditPlan && dayGroup.planDate && bookedHotels.get(dayGroup.planDate)
-                                ? () => {
-                                    const stay = bookedHotels.get(dayGroup.planDate!)!;
-                                    void removePinned(stay.id, stay.name);
-                                  }
-                                : undefined
-                            }
-                          />
-                          )}
-                        </header>
+                        )}
 
                         {dayGroup.kind === "departure" && (
                           <div className="px-1 space-y-2" data-testid="day-home">
@@ -4407,6 +4425,9 @@ function TripPlanningContent({
                                           : "border-(--color-border-strong)"
                                   }`}
                                 >
+                                  {regen?.dayNumber === location.dayNumber && !preview?.diffs[location.id] && (location.source === "user" || location.source === "pinned") && (
+                                    <p className="-mt-1 text-[11px] font-semibold text-ink">Kept</p>
+                                  )}
                                   {preview?.diffs[location.id] && (
                                     <p className={`-mt-1 text-[11px] font-semibold ${previewTags[preview.diffs[location.id]].className}`}>
                                       {previewTags[preview.diffs[location.id]].label}
