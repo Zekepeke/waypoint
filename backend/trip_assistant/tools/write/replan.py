@@ -37,7 +37,7 @@ from recommendation_system.schemas import Day, Recommendation
 from trip_assistant.changes.draft import MIXED, build_preview
 from trip_assistant.changes.verify import verify_plan
 from trip_assistant.conflicts.check import conflict_view
-from trip_assistant.tools.day_ref import find_day
+from trip_assistant.tools.day_ref import day_name, find_day
 from trip_assistant.tools.read.itinerary import _snapshot, no_plan
 from trip_assistant.tools.registry import Tool, ToolContext
 from trip_assistant.tools.write.plan import NEXT, WARNED, _matching
@@ -105,6 +105,10 @@ class ReplanDay(Tool[ReplanDayArgs]):
 
     def label(self, args: ReplanDayArgs) -> str:
         return f"Replanning day {args.day}" if args.day else "Replanning a day"
+
+    def label_in(self, args: ReplanDayArgs, ctx: ToolContext) -> str:
+        how = [w for w, on in (("relaxed", args.pace == "relaxed"), ("indoor only", args.indoor_only)) if on]
+        return f"Replanning {day_name(ctx.trip, args.day, args.on_date)}" + (f": {', '.join(how)}" if how else "")
 
     async def run(self, args: ReplanDayArgs, ctx: ToolContext) -> Mapping[str, object]:
         snapshot = _snapshot(ctx)

@@ -8,6 +8,7 @@ import {
   type AssistantSharedFile,
 } from "@/lib/assistant";
 import { splitBold } from "@/lib/assistantFormat";
+import AssistantSteps, { type AssistantStep } from "./AssistantSteps";
 import ChangeSetCard, { type ChangeAction } from "./ChangeSetCard";
 import FileChip from "./FileChip";
 
@@ -68,6 +69,10 @@ export type ChangeHandlers = {
   /** The change shown on the trip page now, if any, and how to show or hide one there. */
   previewingId?: string | null;
   onPreview?: (change: AssistantChangeSet) => void;
+  /** Story 12: proposals the trip moved past (409 CHANGE_STALE), the one being asked again, and how to ask again. */
+  stale?: Record<string, true>;
+  reproposingId?: string | null;
+  onRepropose?: (change: AssistantChangeSet) => void;
 };
 
 export type MessageListProps = PlaceLinkHandlers & {
@@ -78,6 +83,9 @@ export type MessageListProps = PlaceLinkHandlers & {
   streamedText: string;
   /** What the assistant is looking up ("Checking day 2"), while a lookup runs. */
   toolStatus: string | null;
+  /** Story 12: the steps of the answer being written (the checklist), and each finished answer's, by message id. */
+  liveSteps?: AssistantStep[];
+  stepsByMessage?: Record<string, AssistantStep[]>;
   onPickSuggestion: (question: string) => void;
   changes?: ChangeHandlers;
 };
@@ -113,6 +121,8 @@ export default function MessageList({
   pendingFiles = [],
   streamedText,
   toolStatus,
+  liveSteps = [],
+  stepsByMessage = {},
   canOpenPlace,
   onOpenPlace,
   onPickSuggestion,
@@ -123,7 +133,7 @@ export default function MessageList({
 
   useEffect(() => {
     endRef.current?.scrollIntoView?.({ block: "end" });
-  }, [messages.length, pendingQuestion, streamedText, toolStatus]);
+  }, [messages.length, pendingQuestion, streamedText, toolStatus, liveSteps.length]);
 
   if (messages.length === 0 && pendingQuestion === null) {
     return (
@@ -152,6 +162,9 @@ export default function MessageList({
           ) : (
             <div className="wp-bubble whitespace-pre-wrap leading-relaxed">
               <AnswerText text={message.content} links={links} />
+              {(stepsByMessage[message.id] ?? []).length > 0 && (
+                <AssistantSteps steps={stepsByMessage[message.id]} className="mt-2 border-t border-border pt-2" />
+              )}
             </div>
           )}
           {message.change && changes && (
@@ -172,6 +185,9 @@ export default function MessageList({
                 .filter((a) => changes.deciding[a.id]).map((a) => [a.id, changes.deciding[a.id]]))}
               optionErrors={changes.errors}
               previewingId={changes.previewingId ?? null}
+              stale={Boolean(changes.stale?.[message.change.id])}
+              onRepropose={changes.onRepropose && (() => message.change && changes.onRepropose?.(message.change))}
+              reproposing={changes.reproposingId === message.change.id}
             />
           )}
         </React.Fragment>
@@ -180,11 +196,20 @@ export default function MessageList({
         <>
           <Question text={pendingQuestion} files={pendingFiles} />
           <div className="wp-bubble whitespace-pre-wrap leading-relaxed">
-            {streamedText ? <AnswerText text={streamedText} links={links} /> : <Status text={toolStatus ?? "Thinking"} />}
-            {streamedText && toolStatus && (
-              <span className="mt-2 block">
-                <Status text={toolStatus} />
-              </span>
+            {liveSteps.length > 0 ? (
+              <>
+                {streamedText && <AnswerText text={streamedText} links={links} />}
+                <AssistantSteps steps={liveSteps} className={streamedText ? "mt-2 border-t border-border pt-2" : undefined} />
+              </>
+            ) : (
+              <>
+                {streamedText ? <AnswerText text={streamedText} links={links} /> : <Status text={toolStatus ?? "Thinking"} />}
+                {streamedText && toolStatus && (
+                  <span className="mt-2 block">
+                    <Status text={toolStatus} />
+                  </span>
+                )}
+              </>
             )}
           </div>
         </>

@@ -192,8 +192,9 @@ describe("AssistantPanel with a proposed change", () => {
     );
     await askAndGetProposal();
     await userEvent.click(screen.getByRole("button", { name: "Apply change" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("The trip changed after this was proposed");
-    await waitFor(() => expect(screen.getByRole("button", { name: "Apply change" })).toBeEnabled());
+    // Story 12: the card says the trip changed and offers to ask again (applying would be refused again).
+    expect(await screen.findByRole("alert")).toHaveTextContent("This trip changed since this proposal.");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Re-propose" })).toBeEnabled());
   });
 
   // Applying a settings change plans the trip again, which can outlast the request: the card asks the stored
@@ -261,7 +262,7 @@ describe("Undo", () => {
     await askAndGetProposal();
     await userEvent.click(screen.getByRole("button", { name: "Apply change" }));
     await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("undoing it would also undo the newer changes");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The trip changed since, so Undo isn't available."); // Story 12
     expect(screen.getByText("Applied")).toBeInTheDocument();
   });
 });

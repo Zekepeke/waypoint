@@ -10,7 +10,7 @@ from typing import Optional
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
-from trip_assistant.tools.day_ref import find_day
+from trip_assistant.tools.day_ref import day_name, find_day
 from trip_assistant.tools.read.itinerary import _snapshot, no_plan
 from trip_assistant.tools.registry import Tool, ToolContext
 
@@ -41,6 +41,9 @@ class FindEvents(Tool[EventsArgs]):
     def label(self, args: EventsArgs) -> str:
         return f"Finding events on day {args.day}" if args.day else "Finding events"
 
+    def label_in(self, args: EventsArgs, ctx: ToolContext) -> str:
+        return f"Finding events {day_name(ctx.trip, args.day, args.on_date)}"
+
     async def run(self, args: EventsArgs, ctx: ToolContext) -> Mapping[str, object]:
         snapshot = _snapshot(ctx)
         if (missing := no_plan(snapshot)) is not None:
@@ -56,6 +59,8 @@ class FindEvents(Tool[EventsArgs]):
         events = found.events[:MAX_EVENTS]
         for event in events:
             ctx.events_seen[event.id] = event
+            if found.source == "fixture":
+                ctx.sample_events.add(event.id)
         out: dict[str, object] = {
             "found": bool(events), "day": target.day_index + 1, "date": target.date.isoformat(),
             "events": [{"id": e.id, "name": e.name, "time": e.local_time or "time not announced",

@@ -20,6 +20,7 @@ from app.schemas.pinned_items import PinnedItem, PinnedSourceRef, PinnedVenue
 from recommendation_system.schemas import Activity, Day
 from recommendation_system.schemas.common import LatLngOut
 from trip_assistant.agent.events import AnswerReset, ToolFinished, ToolStarted
+from trip_assistant.api.schemas import ChangeSetOut
 from trip_assistant.agent.loop import MAX_EDIT_TOOL_ROUNDS, TurnCompleted, TurnResult, run_turn
 from trip_assistant.changes.draft import ChangeDraft, Step
 from trip_assistant.changes.models import ChangeSet
@@ -29,7 +30,7 @@ from trip_assistant.changes.service import apply_decision, new_change_set, touch
 from trip_assistant.changes.validate import CHECK_LABEL, CHECK_TOOL, ProposalCheck, mentioned_dates
 from trip_assistant.context.snapshot import build_snapshot
 from trip_assistant.llm.fake import ScriptedLLMClient, reply, tool_calls
-from trip_assistant.llm.types import ChatMessage
+from trip_assistant.llm.types import ChatMessage, ToolCall
 from trip_assistant.tests import trip_fixtures as fx
 from trip_assistant.tests.test_story12_tools import (  # noqa: F401 (the autouse fixture applies here too)
     CONFIG,
@@ -353,3 +354,45 @@ def test_rule_every_stop_has_a_source() -> None:
     gig = _stop(None, "Unknown gig", "20:00", "22:00", source="pinned", pinned_id="pin-3", category="event")
     assert _paris("A concert on day 3", _with(2, [*fx.days()[2].activities, gig]), [_step([WED])], pins=[item]) == [
         "Unknown gig isn't one of the trip's places or events"]
+
+
+# ---- what the card and the checklist get (Phase 3) ----
+
+def test_the_card_gets_one_line_per_change_and_the_checklist_names_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx, events, _ = _two_step_turn(monkeypatch, _trip())
+    labels = [e.label for e in events if isinstance(e, ToolStarted)]
+    assert labels == ["Finding events Tuesday", "Replanning Wednesday",
+                      "Adding Evening Symphony: Dvořák & Brahms", CHECK_LABEL]
+    change = new_change_set(ctx.change_draft, ctx.snapshot, "c1", UID)  # type: ignore[arg-type]
+    replan, event = change.lines
+    assert (replan.kind, replan.day_number, replan.on_date, replan.pace, replan.indoor_only) == (
+        "replan", 3, THIRD, "default", False)
+    assert "regenerated" in [r.code for r in replan.reasons]  # Story 11's reason, worded by the page
+    assert event.kind == "event" and event.event is not None
+    assert (event.event.start, event.event.end, event.event.venue, event.event.sample) == (
+        "19:30", "22:00", "Symphony Hall", True)  # the development fixture: marked Sample
+    # Each visit says where it came from, so the card can mark the kept ones.
+    assert all(v.source for d in change.preview.days for v in d.after)
+    assert any(v.source == "pinned" for d in change.preview.days for v in d.after)
+    out = json.loads(ChangeSetOut.of(change).model_dump_json(by_alias=True))
+    assert out["lines"][1]["event"]["sample"] is True and out["lines"][0]["onDate"] == THIRD.isoformat()
+    assert out["leftOut"] == []
+
+
+def test_replanning_with_settings_is_labelled_with_them() -> None:
+    ctx = _ctx()
+    call = ToolCall("c", "replan_day", '{"day": 5, "pace": "relaxed", "indoor_only": true}')
+    assert REGISTRY.label(call, ctx) == "Replanning Friday: relaxed, indoor only"
+    assert REGISTRY.label(ToolCall("c", "replan_day", '{"day": 9}'), ctx) == "Replanning day 9"
+
+
+def test_what_the_check_left_out_goes_on_the_card_too() -> None:
+    ctx = _ctx()
+    _turn(ctx, "Redo day 3", [
+        tool_calls(("replan_day", '{"day": 3}'), ("replan_day", '{"day": 4}')),
+        reply("I'd redo days 3 and 4."),
+        reply("I'd redo day 3."),
+    ])
+    change = new_change_set(ctx.change_draft, ctx.snapshot, "c1", UID)  # type: ignore[arg-type]
+    assert change.left_out == ["Plan day 4 again (it also changes Thu Nov 5, which you didn't ask to change)"]
+    assert [line.text for line in change.lines] == ["Plan day 3 again"]

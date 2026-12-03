@@ -11,6 +11,7 @@ import {
   type AssistantDayDiff,
   type AssistantVisit,
 } from "@/lib/assistant";
+import ProposalLines, { LeftOut, StaleNotice } from "./ProposalLines";
 
 export type ChangeAction = "apply" | "discard" | "undo";
 
@@ -36,6 +37,11 @@ export type ChangeSetCardProps = {
   decidingOptions?: Record<string, ChangeAction>;
   optionErrors?: Record<string, string>;
   previewingId?: string | null;
+  /** Story 12: applying was refused because the trip changed since it was proposed (409 CHANGE_STALE), and how to
+   * ask the assistant again against the trip as it is now. */
+  stale?: boolean;
+  onRepropose?: () => void;
+  reproposing?: boolean;
 };
 
 // Conflicts that make the change worth reconsidering (a long trip across town or a dropped must-visit is only noted).
@@ -43,11 +49,19 @@ const BLOCKING = new Set(["closed", "overlap", "travel", "rain", "budget"]);
 
 type Row = { visit: AssistantVisit; note: string | null; tone: "new" | "moved" | "gone" | null };
 
-/** A changed day as one timeline: the stops it will have, plus the ones leaving it, each marked. */
-function rows(day: AssistantDayDiff): Row[] {
+/** Story 12: in a day planned again, what stayed as it was because it had to (a pinned item, a must-visit, the
+ * traveler's own stop). */
+function isKept(visit: AssistantVisit): boolean {
+  return !visit.change && (visit.source === "pinned" || visit.source === "user" || visit.mustVisit);
+}
+
+/** A changed day as one timeline: the stops it will have, plus the ones leaving it, each marked. `replanned`: the
+ * day was planned again (Story 12), so the stops that stayed are marked kept. */
+function rows(day: AssistantDayDiff, replanned = false): Row[] {
   const staying: Row[] = day.after.map((visit) => ({
     visit,
-    note: visit.change === "added" ? "new" : visit.change === "moved" ? "moved here" : visit.change === "retimed" ? "new time" : null,
+    note: visit.change === "added" ? "new" : visit.change === "moved" ? "moved here" : visit.change === "retimed" ? "new time"
+      : replanned && isKept(visit) ? "kept" : null,
     tone: visit.change === "added" ? "new" : visit.change ? "moved" : null,
   }));
   const leaving: Row[] = day.before
@@ -62,14 +76,14 @@ const TONE: Record<NonNullable<Row["tone"]>, string> = {
   gone: "text-muted line-through",
 };
 
-function DayTimeline({ day }: { day: AssistantDayDiff }) {
+function DayTimeline({ day, replanned = false }: { day: AssistantDayDiff; replanned?: boolean }) {
   return (
     <div className="mt-2.5">
       <p className="wp-meta font-semibold">
         Day {day.dayNumber} · {day.stopName}
       </p>
       <ol className="mt-1 space-y-0.5">
-        {rows(day).map(({ visit, note, tone }) => (
+        {rows(day, replanned).map(({ visit, note, tone }) => (
           <li key={`${visit.placeId ?? visit.name}-${note ?? "kept"}`} className="flex items-baseline gap-2 leading-snug">
             <span className={cx("w-10 shrink-0 font-mono text-[11px] text-muted", tone === "gone" && "line-through")}>
               {visit.start}
@@ -77,7 +91,11 @@ function DayTimeline({ day }: { day: AssistantDayDiff }) {
             <span className={cx("min-w-0 flex-1 truncate", tone ? TONE[tone] : "text-ink")} title={visit.name}>
               {visit.name}
             </span>
-            {note && <span className={cx("shrink-0 text-[11px]", tone === "gone" ? "text-muted" : TONE[tone ?? "moved"])}>{note}</span>}
+            {note && (
+              <span className={cx("shrink-0 text-[11px]", tone === "gone" || note === "kept" ? "text-muted" : TONE[tone ?? "moved"])}>
+                {note}
+              </span>
+            )}
           </li>
         ))}
       </ol>
@@ -112,6 +130,9 @@ export default function ChangeSetCard({
   decidingOptions = {},
   optionErrors = {},
   previewingId = null,
+  stale = false,
+  onRepropose,
+  reproposing = false,
 }: ChangeSetCardProps) {
   const pending = change.status === "pending";
   // Once an alternative is applied, the card shows it: what changed, its status, its Undo.
@@ -122,6 +143,10 @@ export default function ChangeSetCard({
   const conflicted = (change.conflicts ?? []).some((c) => BLOCKING.has(c.kind)) || alternatives.length > 0;
   const busy = deciding !== null || Object.keys(decidingOptions).length > 0;
   const shownError = viaAlternative ? optionErrors[shown.id] ?? null : error;
+  // Story 12: a proposal with one line per change (older ones show their change log).
+  const lines = viaAlternative ? [] : change.lines ?? [];
+  const replannedDates = new Set(lines.filter((l) => l.kind === "replan" && l.onDate).map((l) => l.onDate));
+  const isProposal = lines.length > 0;
   return (
     <section
       className={cx(
@@ -148,6 +173,9 @@ export default function ChangeSetCard({
           <span>{STATUS_LABEL[shown.status]}</span>
         </span>
       </div>
+      {isProposal ? (
+        <ProposalLines lines={lines} leftOut={change.leftOut} />
+      ) : (
       <ul className="mt-2 space-y-1 leading-snug text-ink">
         {shown.summary.map((line) => (
           <li key={line} className="flex gap-2">
@@ -158,6 +186,8 @@ export default function ChangeSetCard({
           </li>
         ))}
       </ul>
+      )}
+      {!isProposal && !viaAlternative && (change.leftOut ?? []).length > 0 && <LeftOut items={change.leftOut ?? []} />}
       {shown.preview.fields.length > 0 && (
         <dl className="mt-2.5 space-y-1.5">
           {shown.preview.fields.map((field) => (
@@ -174,7 +204,7 @@ export default function ChangeSetCard({
         </dl>
       )}
       {shown.preview.days.map((day) => (
-        <DayTimeline key={day.date} day={day} />
+        <DayTimeline key={day.date} day={day} replanned={replannedDates.has(day.date)} />
       ))}
       {pending && change.warnings && change.warnings.length > 0 && (
         <div className="wp-alert wp-alert--warning mt-2.5 text-xs" aria-label="Heads up">
@@ -231,14 +261,15 @@ export default function ChangeSetCard({
           {shownError}
         </p>
       )}
-      {pending && canDecide && (
+      {stale && pending && <StaleNotice canRepropose={canDecide} onRepropose={onRepropose} busy={reproposing} />}
+      {pending && canDecide && !stale && (
         <>
           <div className="mt-3 flex flex-wrap gap-2">
             <Button size="sm" onClick={onApply} loading={deciding === "apply"} disabled={busy}>
               {conflicted ? "Apply anyway" : "Apply change"}
             </Button>
             <Button size="sm" variant="ghost" onClick={onDiscard} loading={deciding === "discard"} disabled={busy}>
-              Discard
+              {isProposal ? "Cancel" : "Discard"}
             </Button>
             {onPreview && change.preview.days.length > 0 && (
               <Button size="sm" variant="secondary" onClick={onPreview} aria-pressed={previewing}>

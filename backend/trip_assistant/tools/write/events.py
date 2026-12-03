@@ -59,6 +59,10 @@ class ProposeEvent(Tool[ProposeEventArgs]):
     def label(self, args: ProposeEventArgs) -> str:
         return "Adding the event"
 
+    def label_in(self, args: ProposeEventArgs, ctx: ToolContext) -> str:
+        event = ctx.events_seen.get(args.event_id)
+        return f"Adding {event.name}" if event else self.label(args)
+
     async def run(self, args: ProposeEventArgs, ctx: ToolContext) -> Mapping[str, object]:
         snapshot = _snapshot(ctx)
         if (missing := no_plan(snapshot)) is not None:
@@ -118,6 +122,8 @@ class ProposeEvent(Tool[ProposeEventArgs]):
         if verdict.problems:
             return {"ok": False, "problems": verdict.problems, "note": "Nothing was proposed."}
         draft.pin_items.append(item)
+        if event.id in ctx.sample_events:
+            draft.sample_pins.add(item.id)
         line = f"Add {event.name} on day {day.day_index + 1} at {start}"
         # The days placing it changed are saved as placed (like a replanned day), so Apply writes what was previewed.
         draft.replace_days(days, list(changed.values()), line, verdict.warnings, notes=placement.warnings,

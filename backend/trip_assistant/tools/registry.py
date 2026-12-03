@@ -108,6 +108,7 @@ class ToolContext:
     find_events: Optional[EventLookup] = None
     # Events find_events returned this turn, by id: propose_event only pins one of these (Story 12).
     events_seen: dict[str, EventOut] = field(default_factory=dict)
+    sample_events: set[str] = field(default_factory=set)  # those from the development fixture, not real listings
     _forecasts: Optional[dict[date, DayWeather]] = field(default=None, repr=False)
     _places: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
     _stored: Optional[tuple[Recommendation, ...]] = field(default=None, repr=False)
@@ -164,6 +165,11 @@ class Tool(ABC, Generic[ArgsT]):
     def label(self, args: ArgsT) -> str:
         """What the chat shows while this runs, e.g. "Checking day 2"."""
         return "Looking that up"
+
+    def label_in(self, args: ArgsT, ctx: "ToolContext") -> str:
+        """The label with the turn's context to word it from (the trip's dates: "Replanning Saturday"). Story 12's
+        tools override it; the others use label()."""
+        return self.label(args)
 
     @abstractmethod
     async def run(self, args: ArgsT, ctx: ToolContext) -> Mapping[str, object]:
@@ -272,11 +278,11 @@ class ToolRegistry:
         except (json.JSONDecodeError, ValidationError) as exc:
             return tool, None, f"Invalid arguments: {_short_error(exc)}"
 
-    def label(self, call: ToolCall) -> str:
+    def label(self, call: ToolCall, ctx: Optional[ToolContext] = None) -> str:
         tool, args, _ = self._parse(call)
         if tool is None or args is None:
             return "Looking that up"
-        return tool.label(args)
+        return tool.label_in(args, ctx) if ctx is not None else tool.label(args)
 
     async def dispatch(self, call: ToolCall, ctx: ToolContext) -> ToolResult:
         tool, args, error = self._parse(call)

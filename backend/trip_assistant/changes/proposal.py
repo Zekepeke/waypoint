@@ -15,6 +15,7 @@ trip.pinnedItems, leaving any pinned since alone.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from typing import Any
@@ -27,8 +28,8 @@ from recommendation_system.scheduling.one_day import day_hash
 from recommendation_system.scheduling.pinned import pinned_activity
 from recommendation_system.schemas import Day, Recommendation
 from recommendation_system.schemas.plan_edit import PlanEditRequest, PlannedVisitIn
-from trip_assistant.changes.draft import build_preview
-from trip_assistant.changes.models import ChangeSet, RecStatus
+from trip_assistant.changes.draft import ChangeDraft, build_preview
+from trip_assistant.changes.models import ChangeSet, EventLine, ProposalLine, RecStatus
 from trip_assistant.changes.repository import Outcome, PlanState
 
 CHANGED = "This change's proposed days were changed after it was made, so it wasn't applied. Ask the assistant again."
@@ -110,3 +111,37 @@ def undo_trip_updates(change: ChangeSet, state: PlanState) -> dict[str, Any]:
     ours = {item.id for item in change.pin_items}
     return {"pinnedItems": [i for i in state.trip_doc.get("pinnedItems") or [] if i.get("id") not in ours]}
 
+
+
+def proposal_lines(draft: ChangeDraft) -> list[ProposalLine]:
+    """The draft's changes, one line each, for the card (Story 12): a day planned again with its settings and the
+    planner's reasons, an event pinned with its time and venue, and every other edit or setting as its change-log
+    line. Empty for a draft with no recorded steps (the card then shows the change log)."""
+    days = {d.date: d for d in draft.days or ()}
+    lines: list[ProposalLine] = []
+    for step in draft.steps:
+        try:
+            args = json.loads(step.arguments or "{}")
+        except json.JSONDecodeError:
+            args = {}
+        args = args if isinstance(args, dict) else {}
+        text = "; ".join(step.lines)
+        if step.tool == "replan_day":
+            day = next((days[d] for d in sorted(step.dates) if d in days), None)
+            lines.append(ProposalLine(
+                kind="replan", text=text, on_date=day.date if day else None,
+                day_number=day.day_index + 1 if day else None, pace=str(args.get("pace") or "default"),
+                indoor_only=bool(args.get("indoor_only")), reasons=list(day.reasons) if day else []))
+        elif step.tool == "propose_event":
+            event_id = str(args.get("event_id") or args.get("id") or args.get("event") or "")
+            item = next((p for p in draft.pin_items if p.source_ref and p.source_ref.id == event_id), None)
+            day = days.get(item.date) if item else None
+            lines.append(ProposalLine(
+                kind="event", text=text, on_date=item.date if item else None,
+                day_number=day.day_index + 1 if day else None,
+                event=EventLine(title=item.title, start=item.start_time, end=item.end_time, venue=item.venue.name,
+                                sample=item.id in draft.sample_pins) if item else None))
+        else:
+            kind = "settings" if step.tool == "propose_trip_change" else "edit"
+            lines.extend(ProposalLine(kind=kind, text=line) for line in step.lines)
+    return lines

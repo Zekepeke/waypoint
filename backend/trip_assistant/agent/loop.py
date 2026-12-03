@@ -297,7 +297,7 @@ async def run_turn(
             else:
                 for call in calls:
                     tools_used.append(call.name)
-                    yield ToolStarted(call.id, call.name, registry.label(call))
+                    yield ToolStarted(call.id, call.name, registry.label(call, ctx))
                 results = list(await asyncio.gather(*(registry.dispatch(call, ctx) for call in calls)))
             for result in results:
                 if result.name in write_tools:
@@ -348,6 +348,7 @@ async def run_turn(
                                               "again.")
             return
     if left_out and proposal_check is not None:
+        ctx.change_draft.left_out = [f"{item.change} ({item.reason})" for item in left_out]  # the card shows them too
         note = " " + proposal_check.left_out_sentence(left_out)
         answer_parts.append(note)
         yield AnswerDelta(note)

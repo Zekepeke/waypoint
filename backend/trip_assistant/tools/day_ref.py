@@ -4,7 +4,7 @@ Anything that isn't one of the trip's days comes back as a sentence the traveler
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, timedelta
 from typing import Optional, Union
 
 from app.schemas.trips import TripOut
@@ -29,3 +29,11 @@ def find_day(trip: TripOut, days: Sequence[Day], number: Optional[int], on: Opti
     else:
         return "Say which day: a day number or a date."
     return found if found is not None else f"This trip's plan has nothing on {_when(on or trip.start_date)}."
+
+
+def day_name(trip: TripOut, number: Optional[int], on: Optional[date]) -> str:
+    """A trip day as a step label names it: its weekday ("Friday"), or "day 9" when it isn't one of the trip's."""
+    when = on if on is not None else (trip.start_date + timedelta(days=number - 1) if number else None)
+    if when is None or not trip.start_date <= when <= trip.end_date:
+        return f"day {number}" if number else "a day"
+    return when.strftime("%A")

@@ -30,7 +30,7 @@ from recommendation_system.scheduling.edits import apply_plan_edits
 from recommendation_system.schemas import Day, Recommendation
 from trip_assistant.changes.draft import ChangeDraft, build_preview, plan_edit_from
 from trip_assistant.changes.models import ChangePreview, ChangeSet, RecStatus, TripFieldChanges
-from trip_assistant.changes.proposal import apply_outcome, carries_days, undo_trip_updates
+from trip_assistant.changes.proposal import apply_outcome, carries_days, proposal_lines, undo_trip_updates
 from trip_assistant.changes.repository import DELETE, ChangeStore, Decide, Outcome, PlanState
 from trip_assistant.context.snapshot import TripSnapshot, build_snapshot
 
@@ -67,6 +67,8 @@ def new_change_set(draft: ChangeDraft, snapshot: TripSnapshot, conversation_id: 
         replace_days=[r.day for r in kept] or None,
         replace_hashes=[r.hash for r in kept],
         pin_items=list(draft.pin_items),
+        lines=proposal_lines(draft),
+        left_out=list(draft.left_out),
     )
 
 

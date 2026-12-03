@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from pydantic.alias_generators import to_camel
 
 from trip_assistant.attachments.models import Attachment, AttachmentItem, AttachmentKind
-from trip_assistant.changes.models import ChangePreview, ChangeSet, ChangeStatus, ConflictView
+from trip_assistant.changes.models import ChangePreview, ChangeSet, ChangeStatus, ConflictView, ProposalLine
 from trip_assistant.conversations.models import Conversation, SharedFile, StoredMessage
 
 ChangeId = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]
@@ -92,6 +92,8 @@ class ChangeSetOut(_CamelModel):
     alternatives: list[AlternativeOut] = Field(default_factory=list)
     preview: ChangePreview
     replans: bool = False  # applying it plans the itinerary again from the new settings
+    lines: list[ProposalLine] = Field(default_factory=list)  # Story 12: one per change (empty: show the summary)
+    left_out: list[str] = Field(default_factory=list)  # Story 12: what the proposal check left out, and why
     created_at: datetime
     applied_at: Optional[datetime] = None
     discarded_at: Optional[datetime] = None
@@ -102,7 +104,8 @@ class ChangeSetOut(_CamelModel):
         return cls(id=change.id, status=change.status, summary=change.summary, warnings=change.warnings,
                    conflicts=change.conflicts, alternatives=[AlternativeOut.of(a) for a in alternatives],
                    preview=change.preview,
-                   replans=change.replans, created_at=change.created_at, applied_at=change.applied_at,
+                   replans=change.replans, lines=change.lines, left_out=change.left_out,
+                   created_at=change.created_at, applied_at=change.applied_at,
                    discarded_at=change.discarded_at, undone_at=change.undone_at)
 
 

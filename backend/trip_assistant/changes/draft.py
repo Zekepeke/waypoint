@@ -79,6 +79,8 @@ class ChangeDraft:
     replaced: dict[date, ReplacedDay] = field(default_factory=dict)
     pin_items: list[PinnedItem] = field(default_factory=list)
     steps: list[Step] = field(default_factory=list)
+    sample_pins: set[str] = field(default_factory=set)  # pins of development-fixture events (marked "Sample")
+    left_out: list[str] = field(default_factory=list)  # what the proposal check left out, and why (for the card)
     # Edit tools in one round run concurrently and read the draft across awaits: each holds this for its whole run
     # (tools/registry.py), so one can't build on a draft another is about to replace.
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)

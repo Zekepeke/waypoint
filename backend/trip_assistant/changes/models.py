@@ -14,6 +14,7 @@ from pydantic import Field
 
 from app.schemas.pinned_items import PinnedItem
 from recommendation_system.schemas import Activity, Day, Recommendation
+from recommendation_system.schemas.day_reasons import DayReason
 from recommendation_system.schemas.common import CamelModel, LatLngOut
 from recommendation_system.schemas.plan_edit import PlanEditRequest
 
@@ -36,6 +37,7 @@ class VisitView(CamelModel):
     image_url: Optional[str] = None
     location: Optional[LatLngOut] = None
     change: Optional[VisitChange] = None  # how this visit differs from the plan as it is
+    source: Optional[str] = None  # Story 12: "pinned", "user" (the traveler's own) or the planner's; the card marks kept ones
 
 
 def visit_key(activity: Activity) -> str:
@@ -47,7 +49,7 @@ def visit_view(activity: Activity, change: Optional[VisitChange] = None) -> Visi
     return VisitView(
         place_id=activity.place_id, name=activity.name, category=activity.category, start=activity.start_time,
         end=activity.end_time, is_meal=activity.is_meal, must_visit=activity.must_visit,
-        image_url=activity.image_url, location=activity.location, change=change,
+        image_url=activity.image_url, location=activity.location, change=change, source=activity.source,
     )
 
 
@@ -133,6 +135,30 @@ class ConflictView(CamelModel):
     detail: dict[str, float | int | str] = Field(default_factory=dict)
 
 
+class EventLine(CamelModel):
+    """An event a change pins, as its card line shows it."""
+
+    title: str
+    start: str
+    end: str
+    venue: str
+    sample: bool = False  # from the development fixture, not a real listing
+
+
+class ProposalLine(CamelModel):
+    """One change in a proposal, for its card (Story 12): a day planned again (with its settings and the planner's
+    reasons), an event pinned, or another edit or setting in words."""
+
+    kind: Literal["replan", "event", "edit", "settings"]
+    text: str
+    on_date: Optional[date] = None
+    day_number: Optional[int] = None
+    pace: Optional[str] = None
+    indoor_only: bool = False
+    reasons: list[DayReason] = Field(default_factory=list)
+    event: Optional[EventLine] = None
+
+
 class ChangeSet(CamelModel):
     id: str
     trip_id: str
@@ -174,6 +200,8 @@ class ChangeSet(CamelModel):
     # plan_edit covers the other days. pin_items are the events it pins, added to trip.pinnedItems on Apply.
     replace_hashes: list[str] = Field(default_factory=list)
     pin_items: list[PinnedItem] = Field(default_factory=list)
+    lines: list[ProposalLine] = Field(default_factory=list)  # Story 12: one per change, for the card
+    left_out: list[str] = Field(default_factory=list)  # Story 12: what the proposal check left out, and why
 
     @property
     def replans(self) -> bool:

@@ -32,10 +32,12 @@ import {
   prefetchConversation,
   storeConversations,
 } from "@/lib/assistantCache";
+import { stepFinished, stepStarted, type AssistantStep } from "./AssistantSteps";
 import Composer, { type PendingFile } from "./Composer";
 import ConversationSwitcher from "./ConversationSwitcher";
 import type { ChangeAction } from "./ChangeSetCard";
 import MessageList, { type PlaceLinkHandlers } from "./MessageList";
+import UndoToast from "./UndoToast";
 
 export type AssistantPanelProps = PlaceLinkHandlers & {
   tripId: string;
@@ -84,6 +86,10 @@ function hasFiles(event: React.DragEvent): boolean {
   return Array.from(event.dataTransfer?.types ?? []).includes("Files");
 }
 
+/** The trip changed after the change was proposed (apply) or applied (undo). */
+const CHANGE_STALE = "CHANGE_STALE";
+const UNDO_STALE = "The trip changed since, so Undo isn't available.";
+
 function messageOf(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   return "The assistant couldn't be reached. Check your connection and try again.";
@@ -121,6 +127,14 @@ export default function AssistantPanel({
   const [loadingConversation, setLoadingConversation] = useState(false);
   const [deciding, setDeciding] = useState<Record<string, ChangeAction>>({});
   const [changeErrors, setChangeErrors] = useState<Record<string, string>>({});
+  // Story 12: the steps of the answer being written (the checklist), and each finished answer's, by message id.
+  const [steps, setSteps] = useState<AssistantStep[]>([]);
+  const stepsRef = useRef<AssistantStep[]>([]);
+  const [stepsByMessage, setStepsByMessage] = useState<Record<string, AssistantStep[]>>({});
+  // Proposals the trip moved past (409 CHANGE_STALE on Apply), the one being asked again, and the undo toast.
+  const [stale, setStale] = useState<Record<string, true>>({});
+  const [reproposingId, setReproposingId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ change: AssistantChangeSet | null; message: string } | null>(null);
   // Files for the next question (Story 10): each sent and read as soon as it's picked, so Send only waits for those.
   const [files, setFiles] = useState<PendingFile[]>([]);
   const [pendingFiles, setPendingFiles] = useState<AssistantSharedFile[]>([]);
@@ -249,6 +263,11 @@ export default function AssistantPanel({
     }
   };
 
+  const updateSteps = (change: (list: AssistantStep[]) => AssistantStep[]) => {
+    stepsRef.current = change(stepsRef.current);
+    setSteps(stepsRef.current);
+  };
+
   const ask = async (question: string) => {
     const shared = sharedFiles(files);
     setFailure(null);
@@ -257,6 +276,7 @@ export default function AssistantPanel({
     setPendingQuestion(question);
     setStreamedText("");
     setToolStatus(null);
+    updateSteps(() => []);
     const controller = new AbortController();
     abortRef.current = controller;
     let conversationId = activeId;
@@ -268,6 +288,7 @@ export default function AssistantPanel({
       setPendingFiles([]);
       setStreamedText("");
       setToolStatus(null);
+      updateSteps(() => []);
     };
     try {
       if (conversationId === null) {
@@ -282,8 +303,14 @@ export default function AssistantPanel({
         {
           onDelta: (text) => setStreamedText((so_far) => so_far + text),
           onReset: () => setStreamedText(""),
-          onToolStart: (tool) => setToolStatus(tool.label ?? "Looking that up"),
-          onToolEnd: () => setToolStatus(null),
+          onToolStart: (tool) => {
+            setToolStatus(tool.label ?? "Looking that up");
+            updateSteps((list) => stepStarted(list, tool));
+          },
+          onToolEnd: (tool) => {
+            setToolStatus(null);
+            updateSteps((list) => stepFinished(list, tool));
+          },
           onDone: (answer) => {
             const asked: AssistantMessage = {
               id: `asked-${answer.id}`,
@@ -294,6 +321,9 @@ export default function AssistantPanel({
               attachments: shared,
             };
             setMessages((previous) => [...previous, asked, answer]);
+            const finished = stepsRef.current;
+            if (finished.length > 0) setStepsByMessage((all) => ({ ...all, [answer.id]: finished }));
+            updateSteps(() => []);
             forgetConversation(tripId, conversationId ?? "");
             const sent = new Set(shared.map((f) => f.id));
             setFiles((list) => list.filter((f) => !(f.attachment && sent.has(f.attachment.id))));
@@ -357,7 +387,20 @@ export default function AssistantPanel({
       if (activeId) forgetConversation(tripId, activeId);
       if (previewingId === change.id) onPreviewChange?.(null);
       if (action !== "discard") onTripChanged?.(decidedOption(updated) ?? updated);
+      if (action === "apply") setToast({ change, message: "Change applied." });
+      if (action === "undo") setToast({ change: null, message: "Change undone." });
     } catch (error) {
+      const staleNow = error instanceof ApiError && error.code === CHANGE_STALE;
+      if (staleNow && action === "apply") {
+        // Story 12: the card says the trip changed and offers to ask again; no raw error under it.
+        setStale((now) => ({ ...now, [change.id]: true }));
+        return;
+      }
+      if (staleNow && action === "undo") {
+        setChangeErrors((now) => ({ ...now, [change.id]: UNDO_STALE }));
+        setToast({ change: null, message: UNDO_STALE });
+        return;
+      }
       setChangeErrors((now) => ({ ...now, [change.id]: messageOf(error) }));
     } finally {
       setDeciding((now) => without(now, change.id));
@@ -365,6 +408,22 @@ export default function AssistantPanel({
   };
 
   useImperativeHandle(ref, () => ({ decide }));
+
+  /** Story 12: ask again, against the trip as it is now, the question that led to a proposal the trip moved past.
+   * The old proposal is discarded first, so only the new one can be applied. */
+  const repropose = async (change: AssistantChangeSet) => {
+    const at = messages.findIndex((m) => m.change?.id === change.id);
+    const question = [...messages.slice(0, at)].reverse().find((m) => m.role === "user")?.content;
+    if (at < 0 || !question || busy) return;
+    setReproposingId(change.id);
+    try {
+      await decide(change, "discard");
+      setStale((now) => without(now, change.id));
+      await ask(question);
+    } finally {
+      setReproposingId(null);
+    }
+  };
 
   const rename = async (id: string, title: string) => {
     try {
@@ -474,6 +533,8 @@ export default function AssistantPanel({
             pendingFiles={pendingFiles}
             streamedText={streamedText}
             toolStatus={toolStatus}
+            liveSteps={steps}
+            stepsByMessage={stepsByMessage}
             canOpenPlace={canOpenPlace}
             onOpenPlace={onOpenPlace}
             onPickSuggestion={(question) => {
@@ -488,12 +549,24 @@ export default function AssistantPanel({
               onUndo: (change) => void decide(change, "undo"),
               previewingId,
               onPreview: onPreviewChange && ((change) => onPreviewChange(previewingId === change.id ? null : change)),
+              stale,
+              reproposingId,
+              onRepropose: (change) => void repropose(change),
             }}
           />
         )}
       </div>
 
       <div className="space-y-3 border-t border-border bg-surface/50 px-4 py-3">
+        <UndoToast
+          message={toast?.message ?? null}
+          onUndo={toast?.change && canEdit ? () => {
+            const applied = toast.change;
+            setToast(null);
+            if (applied) void decide(applied, "undo");
+          } : undefined}
+          onClose={() => setToast(null)}
+        />
         {failure && (
           <div className="wp-alert flex items-start justify-between gap-3" role="alert">
             <span>{failure.message}</span>
