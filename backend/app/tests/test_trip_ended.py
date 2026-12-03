@@ -175,3 +175,39 @@ def test_what_it_refuses(method, path):
 
 def test_checking_a_road_trip_route_isnt_about_a_trip():
     assert ended_trip_id("POST", "/trips/validate-route") is None
+
+
+def test_every_write_to_a_trip_goes_through_the_ended_trip_check():
+    # Any router under /trips/{tripId} without the check would let an ended trip change (a budget expense, a packing
+    # item, a restored version...), and its members' Wraps would no longer agree.
+    from fastapi.routing import APIRoute
+
+    from app.main import app
+    from app.services.trip_ended import refuse_ended_trip_edits
+
+    unchecked = [
+        f"{sorted(route.methods)} {route.path}"
+        for route in app.routes
+        if isinstance(route, APIRoute) and route.path.startswith("/trips/{")
+        and route.methods & {"POST", "PUT", "PATCH", "DELETE"}
+        and not any(dep.call is refuse_ended_trip_edits for dep in route.dependant.dependencies)
+    ]
+    assert unchecked == []
+
+
+@pytest.mark.parametrize(("method", "path"), [
+    ("POST", "/trips/t1/settlements"),
+    ("DELETE", "/trips/t1/settlements/s1"),
+])
+def test_settling_up_goes_on_after_the_trip(method, path):
+    assert ended_trip_id(method, path) is None
+
+
+@pytest.mark.parametrize(("method", "path"), [
+    ("POST", "/trips/t1/expenses"),
+    ("PUT", "/trips/t1/rooms"),
+    ("POST", "/trips/t1/packing/items"),
+    ("POST", "/trips/t1/versions/v1/restore"),
+])
+def test_what_was_spent_and_the_rest_are_final_too(method, path):
+    assert ended_trip_id(method, path) == "t1"

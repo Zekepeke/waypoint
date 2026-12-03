@@ -16,9 +16,10 @@ from app.firebase import get_db
 from app.schemas.events import EventsResponse
 from app.schemas.trips import TripOut
 from app.services.events import service
+from app.services.trip_ended import refuse_ended_trip_edits
 from recommendation_system.places.http import shared_http
 
-router = APIRouter(prefix="/trips", tags=["events"])
+router = APIRouter(prefix="/trips", tags=["events"], dependencies=[Depends(refuse_ended_trip_edits)])  # an ended trip takes no edits
 
 
 def get_events_http() -> httpx.AsyncClient:
