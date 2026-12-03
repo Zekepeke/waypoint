@@ -220,3 +220,17 @@ def test_typical_days_say_they_are_typical(config):
     days = _plan(config, weather)
     assert "typical_weather" not in _codes(days[0])
     assert all("typical_weather" in _codes(d) for d in days[1:])
+
+
+def test_a_rainy_day_never_trades_with_the_shorter_day_the_traveler_lands(config):
+    """Landing at 1 PM makes the first day short and gives it the lighter section (stay._best_zones_to_longest_days).
+    Rain on every full day leaves the landing day the only drier one, and it still doesn't trade: a full day's places
+    don't fit in its afternoon."""
+    landing = make_request(endDate="2026-11-06", flightTimes={"arriveAt": "2026-11-02T13:00:00"},
+                           preferences={"styles": ["nature", "sightseeing", "museums"], "pace": "moderate"})
+    weather = {d: _weather(d, chance=10 if d == DATES[0] else 90) for d in DATES}
+    plain, days = _plan(config, request=landing), _plan(config, weather, request=landing)
+    assert days[0].date == DATES[0]
+    assert "rain_moved" not in _codes(days[0])
+    assert [a.place_id for a in _visits(days[0])] == [a.place_id for a in _visits(plain[0])]
+    assert min(_minutes(a.start_time) for a in days[0].activities) >= _minutes("14:30")  # 1 PM + the airport

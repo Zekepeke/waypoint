@@ -20,6 +20,7 @@ from recommendation_system.scheduling.one_day import (
 from recommendation_system.scheduling.pinned import FixedBlock, minutes
 from recommendation_system.scheduling.weather_rules import is_outdoor
 from recommendation_system.schemas import Activity, Day, DayReason, DayReasonCode, DayWeather
+from recommendation_system.schemas.request import FlightTimes
 from recommendation_system.schemas.conversion import candidate_from_recommendation
 from recommendation_system.domain import ScoredCandidate
 from recommendation_system.tests.fakes.places import FakePlacesClient, poi_id
@@ -207,3 +208,24 @@ def test_widening_stops_at_the_first_step_that_fills_the_day(config):
     new = [recs[a.place_id] for a in _visits(after) if not a.must_visit]
     assert len(new) >= config.pace[REQUEST.preferences.pace].activities_per_day
     assert all(r.bubble_index in section for r in new)
+
+
+def test_a_regenerated_landing_day_starts_after_the_flight_lands(config):
+    """The day the traveler lands at 1 PM is planned again from the same time the whole trip's plan gave it (1 PM plus
+    the way from the airport), with only the visits a short day holds."""
+    landing = REQUEST.model_copy(update={"flight_times": FlightTimes.model_validate({"arriveAt": "2026-11-02T13:00:00"})})
+    result = asyncio.run(engine.generate(landing, FakePlacesClient(config), config,
+                                         now=datetime(2026, 10, 1, tzinfo=timezone.utc)))
+    day = result.days[0].model_copy(deep=True)
+    assert day.kind == "explore" and day.date.isoformat() == "2026-11-02"
+    others = [d.model_copy(deep=True) for d in result.days if d.date != day.date]
+    after = regenerate_stay_day(day, others, [r.model_copy(deep=True) for r in result.recommendations],
+                                result.pool.bubbles, result.pool.stops[0], landing, (), None, DayConstraints(), (),
+                                config)
+    assert after.activities
+    start = config.day.arrival_buffer_min + minutes("13:00")
+    assert min(minutes(a.start_time) for a in after.activities) >= start
+    assert len([a for a in after.activities if a.is_meal]) == 1  # dinner: breakfast and lunch were over
+    short_day = round(config.pace["moderate"].activities_per_day * (config.day.sleep - start)
+                      / (config.day.sleep - config.day.wake))
+    assert len([a for a in _visits(after) if not a.must_visit]) <= short_day
