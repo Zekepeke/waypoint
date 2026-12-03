@@ -11,8 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Mapping
-from datetime import date, datetime, timezone
-from functools import lru_cache
+from datetime import date
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -22,47 +21,28 @@ from app.config import get_settings
 from app.schemas.hotels import HotelSearchResponse
 from app.services.events import service as events_service
 from app.services.trip_costs import live_costs
-from recommendation_system import engine
 from recommendation_system.api import regenerate_day as regen
 from recommendation_system.api import service as plan_service
 from recommendation_system.config import get_recommender_config
 from recommendation_system.domain import LatLng
 from recommendation_system.scheduling.one_day import day_hash
 from recommendation_system.scheduling.pinned import minutes
-from recommendation_system.schemas.request import FlightTimes
-from recommendation_system.tests.fakes.places import FakePlacesClient
-from recommendation_system.tests.integration.test_one_day import REQUEST
 from trip_assistant.api.dependencies import get_event_lookup
 from trip_assistant.context.snapshot import build_snapshot
+from trip_assistant.evals import barcelona
 from trip_assistant.llm.types import ToolCall
 from trip_assistant.tests import trip_fixtures as fx
-from trip_assistant.tests.helpers import make_trip
 from trip_assistant.tools.read import READ_TOOLS
 from trip_assistant.tools.registry import ToolContext, ToolRegistry
 from trip_assistant.tools.write import WRITE_TOOLS
 
 CONFIG = get_recommender_config()
 REGISTRY = ToolRegistry([*READ_TOOLS, *WRITE_TOOLS], allow_writes=True)
-LANDING = REQUEST.model_copy(update={"flight_times": FlightTimes.model_validate({"arriveAt": "2026-11-02T13:00:00"})})
 FIRST, SECOND, LAST = date(2026, 11, 2), date(2026, 11, 3), date(2026, 11, 6)
 FIXTURE_EVENT = "Z7r9jZ1A7fxSample1"  # backend/fixtures/ticketmaster_sample.json, 19:30
-
-
-@lru_cache(maxsize=1)
-def _generated() -> engine.GenerationResult:
-    return asyncio.run(engine.generate(LANDING, FakePlacesClient(CONFIG), CONFIG,
-                                       now=datetime(2026, 10, 1, tzinfo=timezone.utc)))
-
-
-def _latest() -> dict[str, Any]:
-    latest = plan_service._metadata(_generated(), "fingerprint", CONFIG, False, [])
-    return {**latest, "status": "complete", "generatedAt": datetime(2026, 10, 1, tzinfo=timezone.utc),
-            "request": LANDING.model_dump(by_alias=True, mode="json")}
-
-
-def _trip(**update: Any) -> Any:
-    return make_trip().model_copy(update={"version": 3, "start_date": LANDING.start_date, "end_date": LANDING.end_date,
-                                          "pinned_items": [], **update})
+# The trip (shared with the evals, trip_assistant/evals/barcelona.py).
+_generated, _latest, _trip = barcelona.generated, barcelona.latest, barcelona.trip
+LANDING = barcelona.LANDING
 
 
 @pytest.fixture(autouse=True)
