@@ -61,12 +61,14 @@ const api = vi.hoisted(() => ({
   getTripJournal: vi.fn(),
   addJournalEntry: vi.fn(),
   deleteJournalEntry: vi.fn(),
+  downloadTripMemories: vi.fn(),
+  saveFinalJournalEntry: vi.fn(),
 }));
 vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), ...api }));
 
 const travelApi = vi.hoisted(() => ({
   getTravelState: vi.fn(), setActivityDone: vi.fn(), getPlaceReviews: vi.fn(), savePlaceReview: vi.fn(),
-  deletePlaceReview: vi.fn(),
+  deletePlaceReview: vi.fn(), getTripReviews: vi.fn(), saveTripReview: vi.fn(),
 }));
 vi.mock("@/lib/travel", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/travel")>()), ...travelApi }));
 vi.mock("@/lib/personalPlans", async (importOriginal) => ({
@@ -113,6 +115,11 @@ beforeEach(() => {
   Object.values(travelApi).forEach((f) => f.mockReset());
   travelApi.getTravelState.mockResolvedValue(travelState());
   travelApi.getPlaceReviews.mockResolvedValue({ reviews: [], places: {} });
+  travelApi.getTripReviews.mockResolvedValue({ reviews: [], mine: null, average: null, count: 0 });
+  travelApi.saveTripReview.mockImplementation(async (_id: string, stars: number, text: string) => {
+    const mine = { uid: "uid-1", username: "traveler", stars, text, createdAt: "", updatedAt: "" };
+    return { reviews: [mine], mine, average: stars, count: 1 };
+  });
   prepare.mockReset();
   signedIn();
   setPathname("/trip-album", "id=trip-1");
@@ -313,6 +320,21 @@ describe("a trip's shared photo album", () => {
       "Add photos", "Write a journal entry"]);
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("has Add photos and Add journal entry on the tabs' line, to the right, on every tab", async () => {
+    render(<TripAlbumPage />);
+    for (const tab of [/^Today/, /^Photos/, /^Journal/]) {
+      await userEvent.click(await screen.findByRole("tab", { name: tab }));
+      const row = screen.getByRole("tablist", { name: "Trip" }).parentElement!;
+      expect(within(row).getByRole("button", { name: "Add photos" })).toBeInTheDocument();
+      expect(within(row).getByRole("button", { name: "Add journal entry" })).toBeInTheDocument();
+    }
+    await userEvent.click(screen.getByRole("button", { name: "Add photos" }));
+    expect(await screen.findByLabelText("Choose photos to add")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Close|Cancel/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Add journal entry" }));
+    expect(await screen.findByRole("dialog", { name: "Write a journal entry" })).toBeInTheDocument();
   });
 
   it("writes a journal entry with its day and place, shown with that day's photos", async () => {
@@ -678,6 +700,19 @@ describe("a trip's shared photo album", () => {
       render(<TripAlbumPage />);
       await waitFor(() => expect(screen.getByTestId("companion")).toHaveAttribute("data-day", "3"));
       await userEvent.click(screen.getByRole("button", { name: "Finish the day" }));
+      // The last day: the member rates the trip (and its places, if they like) before it's finished.
+      const dialog = await screen.findByRole("dialog", { name: "Wrap up the trip" });
+      expect(api.finishTravelDay).not.toHaveBeenCalled();
+      await userEvent.click(within(dialog).getByRole("button", { name: "Rate and finish the trip" }));
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("Give the trip 1 to 5 stars first.");
+      expect(api.finishTravelDay).not.toHaveBeenCalled();
+      await userEvent.click(within(dialog).getAllByRole("radio", { name: /^5 stars/ })[0]);  // the trip's
+      await userEvent.click(within(dialog).getAllByRole("radio", { name: /^4 stars/ })[1]);  // Belém Tower's
+      travelApi.savePlaceReview.mockResolvedValue({ reviews: [], places: {} });
+      await userEvent.click(within(dialog).getByRole("button", { name: "Rate and finish the trip" }));
+      await waitFor(() => expect(api.finishTravelDay).toHaveBeenCalledWith("trip-1", 3));
+      expect(travelApi.saveTripReview).toHaveBeenCalledWith("trip-1", 5, "", null);
+      expect(travelApi.savePlaceReview).toHaveBeenCalledWith("trip-1", "belem", 4, "");
       expect(await screen.findByText(/Trip Concluded/)).toBeInTheDocument();
       expect(screen.queryByText(/This trip is complete/)).toBeNull();
       expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuetext", "Trip complete");
@@ -707,23 +742,99 @@ describe("a trip's shared photo album", () => {
     });
   });
 
+  describe("the group's ratings and downloads", () => {
+    it("shows the trip's rating, each place's group score and the group's favorite", async () => {
+      const review = (uid: string, stars: number, text = "") => ({ activityKey: "belem", placeName: "Belém Tower", day: 1,
+        uid, username: uid, stars, text, createdAt: "2026-06-02T10:00:00Z", updatedAt: "2026-06-02T10:00:00Z" });
+      travelApi.getPlaceReviews.mockResolvedValue({ reviews: [review("uid-1", 5, "Stunning"), review("uid-2", 4)],
+        places: { belem: { average: 4.5, count: 2 } } });
+      travelApi.getTripReviews.mockResolvedValue({ reviews: [{ uid: "uid-2", username: "ana", stars: 4, text: "Great",
+        createdAt: "", updatedAt: "" }], mine: null, average: 4, count: 1 });
+      render(<TripAlbumPage />);
+      await userEvent.click(await screen.findByRole("tab", { name: /Reviews/ }));
+      expect(screen.getByText(/🏆 Belém Tower/)).toBeInTheDocument();
+      expect(screen.getByRole("list", { name: "Each place's group score" })).toHaveTextContent("Belém Tower4.5");
+      expect(screen.getByText("from 1 member")).toBeInTheDocument();
+      expect(screen.getByText(/Stunning/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Rate the trip and its places" }));
+      expect(screen.getByRole("dialog", { name: "Rate the trip" })).toBeInTheDocument();
+    });
+
+    it("keeps the member's final entry in the journal, after every day's, and edits it from the wrap-up", async () => {
+      const final = { id: "f1", text: "What a trip", day: null, location: null, isShared: false, isFinal: true,
+        createdBy: "uid-1", createdByUsername: "traveler", createdAt: "2026-06-03T20:00:00Z" };
+      api.getTripJournal.mockResolvedValue({ entries: [
+        { id: "j1", text: "Pastéis", day: 1, location: null, isShared: true, createdBy: "uid-2",
+          createdByUsername: "ana", createdAt: "2026-06-01T12:00:00Z" }, final] });
+      api.deleteJournalEntry.mockResolvedValue(undefined);
+      render(<TripAlbumPage />);
+      await userEvent.click(await screen.findByRole("tab", { name: /Journal/ }));
+      const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+      expect(headings.at(-1)).toBe("Final thoughts");
+      expect(headings).toContain("Day 1 · Mon, Jun 1");
+
+      await userEvent.click(screen.getByRole("tab", { name: /Reviews/ }));
+      await userEvent.click(screen.getByRole("button", { name: "Rate the trip and its places" }));
+      const dialog = screen.getByRole("dialog", { name: "Rate the trip" });
+      const box = within(dialog).getByLabelText("Your final journal entry");
+      expect(box).toHaveValue("What a trip");
+      expect(within(dialog).getByRole("checkbox", { name: /Share it with the group/ })).not.toBeChecked();
+      await userEvent.clear(box);
+      await userEvent.click(within(dialog).getAllByRole("radio", { name: /^4 stars/ })[0]);
+      await userEvent.click(within(dialog).getByRole("button", { name: "Save ratings" }));
+      await waitFor(() => expect(api.deleteJournalEntry).toHaveBeenCalledWith("trip-1", "f1"));
+      expect(api.saveFinalJournalEntry).not.toHaveBeenCalled();
+    });
+
+    it("downloads every photo, and the journal as documents", async () => {
+      api.getTripJournal.mockResolvedValue({ entries: [{ id: "j1", text: "Pastéis", day: 1, location: null, isShared: true,
+        createdBy: "uid-1", createdByUsername: "traveler", createdAt: "2026-06-01T12:00:00Z" }] });
+      api.downloadTripMemories.mockResolvedValue(undefined);
+      render(<TripAlbumPage />);
+      await userEvent.click(await screen.findByRole("tab", { name: /Photos/ }));
+      await userEvent.click(screen.getByRole("button", { name: "Download all photos" }));
+      expect(api.downloadTripMemories).toHaveBeenCalledWith("trip-1", "album");
+      await userEvent.click(screen.getByRole("tab", { name: /Journal/ }));
+      await userEvent.click(screen.getByRole("button", { name: "Download journal (.docx)" }));
+      expect(api.downloadTripMemories).toHaveBeenCalledWith("trip-1", "journal");
+    });
+  });
+
   describe("ending the trip for good", () => {
     const owned = { ...WORKSPACE, trip: { ...WORKSPACE.trip,
       tripMembers: { "uid-1": { userId: "uid-1", username: "traveler", role: "owner" } } } };
 
-    it("the owner ends it, once they've confirmed, and goes on to its review", async () => {
+    it("the owner rates the trip, then ends it and goes on to its review", async () => {
       api.getTripWorkspace.mockResolvedValue(owned);
       api.endTrip.mockResolvedValue({ ...owned.trip, endedAt: "2026-06-04T10:00:00Z" });
       render(<TripAlbumPage />);
       await userEvent.click(await screen.findByRole("button", { name: "End trip early" }));
-      const dialog = screen.getByRole("dialog", { name: "End this trip early?" });
-      expect(dialog).toHaveTextContent("can't be changed");
-      await userEvent.click(within(dialog).getByRole("button", { name: "Keep it going" }));
+      const dialog = screen.getByRole("dialog", { name: "Wrap up and end the trip early?" });
+      expect(dialog).toHaveTextContent("This cannot be undone.");
+      expect(dialog).not.toHaveTextContent("Rate the trip before it ends");
+      expect(within(dialog).getByRole("radiogroup", { name: "Stars for Belém Tower" })).toBeInTheDocument();
+      await userEvent.click(within(dialog).getByRole("button", { name: "Not yet" }));
       expect(api.endTrip).not.toHaveBeenCalled();
 
       await userEvent.click(screen.getByRole("button", { name: "End trip early" }));
-      await userEvent.click(within(screen.getByRole("dialog", { name: "End this trip early?" })).getByRole("button", { name: "End trip" }));
+      const again = screen.getByRole("dialog", { name: "Wrap up and end the trip early?" });
+      await userEvent.click(within(again).getByRole("button", { name: "Rate and end trip" }));
+      expect(api.endTrip).not.toHaveBeenCalled();  // not rated yet
+      await userEvent.click(within(again).getAllByRole("radio", { name: /^3 stars/ })[0]);
+      await userEvent.type(within(again).getByLabelText("Your final journal entry"), "Too short!");
+      api.saveFinalJournalEntry.mockResolvedValue({ id: "f1", text: "Too short!", day: null, location: null,
+        isShared: true, isFinal: true, createdBy: "uid-1", createdByUsername: "traveler", createdAt: "" });
+      // Their one favorite activity: picking it again unpicks it, then it's picked once more.
+      const heart = within(again).getByRole("button", { name: "Make Belém Tower your favorite" });
+      await userEvent.click(heart);
+      expect(within(again).getByRole("button", { name: "Belém Tower is your favorite" })).toHaveAttribute("aria-pressed", "true");
+      await userEvent.click(within(again).getByRole("button", { name: "Belém Tower is your favorite" }));
+      await userEvent.click(within(again).getByRole("button", { name: "Make Belém Tower your favorite" }));
+      await userEvent.click(within(again).getByRole("button", { name: "Rate and end trip" }));
       await waitFor(() => expect(api.endTrip).toHaveBeenCalledWith("trip-1"));
+      expect(travelApi.saveTripReview).toHaveBeenCalledWith("trip-1", 3, "", "belem");
+      expect(api.saveFinalJournalEntry).toHaveBeenCalledWith("trip-1", "Too short!", true);
+      expect(travelApi.savePlaceReview).not.toHaveBeenCalled();  // no place rated: none sent
       expect(router.push).toHaveBeenCalledWith("/trip-review?id=trip-1");
     });
 
@@ -732,15 +843,28 @@ describe("a trip's shared photo album", () => {
       api.endTrip.mockRejectedValue(new Error("offline"));
       render(<TripAlbumPage />);
       await userEvent.click(await screen.findByRole("button", { name: "End trip early" }));
-      await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "End trip" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("couldn't end the trip");
+      const dialog = screen.getByRole("dialog");
+      await userEvent.click(within(dialog).getAllByRole("radio", { name: /^5 stars/ })[0]);
+      await userEvent.click(within(dialog).getByRole("button", { name: "Rate and end trip" }));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("couldn't end the trip");
       expect(router.push).not.toHaveBeenCalledWith("/trip-review?id=trip-1");
     });
 
-    it("isn't offered to anyone but the owner", async () => {
+    it("any member ends it, for everyone; going back to planning stays the owner's", async () => {
+      render(<TripAlbumPage />);  // uid-1 is an editor here
+      expect(await screen.findByRole("button", { name: "End trip early" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Back to planning" })).toBeNull();
+    });
+
+    it("once ended, it's final: no more ratings, and the slideshow is beside Trip Wrapped", async () => {
+      api.getTripWorkspace.mockResolvedValue({ ...WORKSPACE, trip: { ...WORKSPACE.trip, endedAt: "2026-06-04T10:00:00Z", status: "completed" } });
+      travelApi.getTravelState.mockResolvedValue(travelState({ status: "completed" }));
       render(<TripAlbumPage />);
-      await screen.findByRole("heading", { level: 1 });
+      expect(await screen.findByRole("link", { name: "Photo slideshow" })).toHaveAttribute("href", "/trip-slideshow?id=trip-1");
+      expect(screen.getByRole("link", { name: "Open Trip Wrapped" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "End trip early" })).toBeNull();
+      await userEvent.click(screen.getByRole("tab", { name: /Reviews/ }));
+      expect(screen.queryByRole("button", { name: /Rate the trip|Change your ratings/ })).toBeNull();
     });
 
     it("an ended trip is kept as it was: nothing to add, remove, or take back to planning", async () => {
@@ -753,6 +877,8 @@ describe("a trip's shared photo album", () => {
       expect(screen.queryByRole("link", { name: "Review the trip" })).toBeNull();
       expect(screen.getByTestId("companion")).toHaveAttribute("data-readonly", "yes"); // no photo or entry from a card
       expect(screen.queryByRole("button", { name: "Add to the album" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Add photos" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Add journal entry" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Back to planning" })).toBeNull();
       expect(screen.queryByRole("button", { name: "End trip early" })).toBeNull();
       expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuetext", "Trip complete");

@@ -497,7 +497,7 @@ def test_a_slightly_long_leg_is_one_driving_day_in_the_trip(config):
 def _museum_day(config):
     """A museum day as in Chicago: the best museum (the pillar) and three others with no hours of their own (so the
     museum's usual 10-17), and two sights seen in minutes, open all day."""
-    from recommendation_system.engine import _give_usual_hours
+    from recommendation_system.engine import give_usual_hours
 
     pillar = scored(config, "field", 41.866, -87.617, "museum", "museum", score=6, rank=1)
     others = [scored(config, f"m{i}", 41.866 + 0.004 * i, -87.617, "museum", "museum", score=4, rank=2 + i)
@@ -506,7 +506,7 @@ def _museum_day(config):
              for i in range(2)]
     for sc in [pillar] + others:
         sc.place.opening_periods = None
-    _give_usual_hours([sc.candidate for sc in [pillar] + others + quick], config)
+    give_usual_hours([sc.candidate for sc in [pillar] + others + quick], config)
     return pillar, others, quick
 
 

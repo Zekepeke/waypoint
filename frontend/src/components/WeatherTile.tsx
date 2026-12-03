@@ -392,7 +392,7 @@ export function DayWeatherTile({
         )}
         {isHistorical && (
           <span className="rounded bg-amber/10 text-amber px-1.5 py-0.2 text-[10px] font-semibold">
-            Hist. Avg
+            Typical for this time of year
           </span>
         )}
       </p>
@@ -420,12 +420,17 @@ export function DayWeatherTile({
             {formatPrecip(precip)}
           </span>
         )}
+        {sunset !== "--" && (
+          <span className="text-[11px] text-muted font-medium border-l border-border/60 pl-2 whitespace-nowrap">
+            Sunset {sunset}
+          </span>
+        )}
         {isHistorical && (
           <span
             className="rounded-full bg-amber/15 text-amber px-1.5 py-0.2 text-[10px] font-semibold border border-amber/25"
-            title="Estimated from historical monthly climate averages for this location"
+            title="What this date is usually like here, from the same dates in the last 5 years. The forecast replaces it about 2 weeks ahead."
           >
-            Est. Historical Avg
+            Typical for this time of year
           </span>
         )}
       </div>
@@ -452,9 +457,9 @@ export function DayWeatherTile({
                 {isHistorical && (
                   <span
                     className="rounded bg-amber/15 text-amber border border-amber/30 px-1.5 py-0.5 text-[10px] font-semibold leading-none"
-                    title="Trip is beyond the 14-day live forecast window; showing estimated monthly historical averages"
+                    title="What this date is usually like here, from the same dates in the last 5 years. The forecast replaces it about 2 weeks ahead."
                   >
-                    Historical Monthly Avg
+                    Typical for this time of year
                   </span>
                 )}
               </div>
@@ -487,7 +492,7 @@ export function DayWeatherTile({
         {hourlyList.length > 0 && (
           <div className="pt-2 border-t border-border/60 w-full min-w-0 overflow-hidden">
             <p className="text-[10px] font-semibold uppercase tracking-wider text-muted mb-1.5">
-              Hourly Forecast ({isHistorical ? "Estimated Typical Day" : "Local Time"})
+              Hourly Forecast ({isHistorical ? "Typical Day" : "Local Time"})
             </p>
             <div
               onWheel={(event) => {
@@ -742,7 +747,7 @@ export function ActivityWeatherTile({
     return (
       <span
         className={`inline-flex items-center gap-1.5 rounded-full bg-surface/40 px-2.5 py-0.5 text-xs text-muted border border-border/80 ${className}`}
-        title={`${condition} at ${displayTime}${isHistorical ? " (Historical Monthly Average)" : ""}`}
+        title={`${condition} at ${displayTime}${isHistorical ? " (typical for this time of year)" : ""}`}
       >
         <WeatherConditionIcon condition={condition} size={13} className="text-amber shrink-0" />
         <span className="font-medium text-ink">{formatTemp(temp, unit)}</span>
@@ -788,9 +793,9 @@ export function ActivityWeatherTile({
             {isHistorical && (
               <span
                 className="rounded bg-amber/15 text-amber border border-amber/30 px-1.5 py-0.5 text-[10px] font-semibold leading-none"
-                title="Estimated from historical monthly climate averages for this location"
+                title="What this date is usually like here, from the same dates in the last 5 years. The forecast replaces it about 2 weeks ahead."
               >
-                Est. Historical Avg
+                Typical for this time of year
               </span>
             )}
           </div>

@@ -1,5 +1,5 @@
 import type { TripLocation } from "@/components/planning/types";
-import { apiRequest, rememberTripVersion, type DayCompletion, type TripStatus } from "@/lib/api";
+import { apiRequest, rememberTripVersion, type DayCompletion, type PlanDay, type TripStatus } from "@/lib/api";
 import type { PersonalVisit } from "@/lib/personalPlans";
 
 // Traveling mode (Sprint 3, Story 5; backend/app/routers/travel.py): the trip's current day, the activities checked
@@ -35,6 +35,36 @@ const base = (tripId: string) => `/trips/${encodeURIComponent(tripId)}`;
  * "act-{day}-{n}") without its "loc-". */
 export function activityKey(stop: Pick<TripLocation, "id">): string {
   return stop.id.startsWith("loc-") ? stop.id.slice(4) : stop.id;
+}
+
+/** A place on the group's plan that members rate: keyed as the backend keys it (services/travel.py activity_key). */
+export interface RatablePlace {
+  key: string;
+  name: string;
+  /** The trip day it's first on (1 = the first). */
+  day: number;
+}
+
+/**
+ * Every place on the group's plan to rate at the end of the trip, in the order the trip visits them, each once (its
+ * first day). Meals with no place of their own ("Lunch on the road") aren't a place to rate.
+ */
+export function ratablePlaces(days: PlanDay[], startDate: string): RatablePlace[] {
+  const start = Date.parse(`${startDate.slice(0, 10)}T00:00:00Z`);
+  const seen = new Set<string>();
+  const out: RatablePlace[] = [];
+  days.forEach((d, i) => {
+    const at = Date.parse(`${d.date.slice(0, 10)}T00:00:00Z`);
+    const day = Number.isFinite(at) && Number.isFinite(start) ? Math.round((at - start) / 86_400_000) + 1 : i + 1;
+    (d.activities ?? []).forEach((a, index) => {
+      if (!a.name?.trim() || (a.isMeal && !a.placeId)) return;
+      const key = a.placeId ? a.placeId : a.pinnedId ? `pin-${a.pinnedId}` : `act-${day}-${index + 1}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ key, name: a.name, day });
+    });
+  });
+  return out;
 }
 
 /** A member's own plan of a day as stops for its checklist and map, keyed as the backend keys them. */
@@ -127,7 +157,10 @@ export function getPlaceReviews(tripId: string): Promise<PlaceReviews> {
   return apiRequest<PlaceReviews>(`${base(tripId)}/reviews`);
 }
 
-/** Write or edit the member's own review of a place they've checked off (409 NOT_CHECKED_OFF before). */
+/**
+ * Write or edit the member's own rating of a place: stars, and text if they like ("" for a rating alone). A place
+ * they've checked off, or any place on the group's plan.
+ */
 export function savePlaceReview(tripId: string, key: string, stars: number, text: string): Promise<PlaceReviews> {
   return apiRequest<PlaceReviews>(`${base(tripId)}/reviews/${encodeURIComponent(key)}`, {
     method: "PUT", body: JSON.stringify({ stars, text }),
@@ -137,4 +170,60 @@ export function savePlaceReview(tripId: string, key: string, stars: number, text
 /** Delete the member's own review of a place. */
 export function deletePlaceReview(tripId: string, key: string): Promise<PlaceReviews> {
   return apiRequest<PlaceReviews>(`${base(tripId)}/reviews/${encodeURIComponent(key)}`, { method: "DELETE" });
+}
+
+// --- The members' ratings of the whole trip (given before ending it) ---
+
+export interface TripReview {
+  uid: string;
+  username?: string | null;
+  /** Whole stars, 1 to 5. */
+  stars: number;
+  /** Their closing thoughts ("" when they only rated it). */
+  text: string;
+  /** Their one favorite activity of the trip (its activity key, name and day), when they picked one. */
+  favoriteKey?: string | null;
+  favoriteName?: string | null;
+  favoriteDay?: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** An activity members picked as their favorite of the trip, and who did (oldest pick first). */
+export interface FavoriteTally {
+  name: string;
+  day: number | null;
+  count: number;
+  uids: string[];
+}
+
+export interface TripReviews {
+  /** Newest first. */
+  reviews: TripReview[];
+  /** The caller's own, null until they've rated the trip. */
+  mine: TripReview | null;
+  average: number | null;
+  count: number;
+  /** Each activity someone picked as their favorite, by activity key. */
+  favorites?: Record<string, FavoriteTally>;
+}
+
+/** The activity most members picked as their favorite (ties: the one picked first), or null when none was. */
+export function mostFavorited(reviews: TripReviews | null | undefined): (FavoriteTally & { key: string }) | null {
+  const all = Object.entries(reviews?.favorites ?? {}).map(([key, tally]) => ({ key, ...tally }));
+  return all.sort((a, b) => b.count - a.count)[0] ?? null;
+}
+
+export function getTripReviews(tripId: string): Promise<TripReviews> {
+  return apiRequest<TripReviews>(`${base(tripId)}/trip-review`);
+}
+
+/**
+ * Rate the whole trip and pick its one favorite activity (null for none). Needed before ending it (409
+ * TRIP_REVIEW_NEEDED until then); refused once the trip has ended (409 TRIP_ENDED): it's final for everyone.
+ */
+export function saveTripReview(tripId: string, stars: number, text: string, favoriteKey: string | null = null): Promise<TripReviews> {
+  return apiRequest<TripReviews>(`${base(tripId)}/trip-review`, {
+    method: "PUT", body: JSON.stringify({ stars, text, favoriteKey }),
+  });
 }

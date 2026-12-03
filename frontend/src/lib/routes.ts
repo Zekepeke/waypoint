@@ -8,6 +8,8 @@ export const routes = {
   myTrips: "/trips",
   createTrip: "/trips/create",
   browseTrips: "/browse",
+  /** The photo guessing game (app/game): guess where places are, keep the ones you'd visit, plan a trip from them. */
+  game: "/game",
   profile: "/profile",
   preferences: "/profile?tab=preferences",
   completeProfile: "/complete-profile",

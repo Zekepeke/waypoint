@@ -5,26 +5,34 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal, Optional
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from recommendation_system.schemas.common import CamelModel, DayKind, LatLngOut
+from recommendation_system.schemas.day_reasons import DayReason
 
 
 class HourlyForecastPoint(CamelModel):
     time: str
     temperature: Optional[float] = None
     precipitation_likelihood: Optional[float] = None
+    precipitation_mm: Optional[float] = None  # forecast hours only
     condition: Optional[str] = None
 
 
 class ActivityWeather(CamelModel):
     temperature: Optional[float] = None
     precipitation_likelihood: Optional[float] = None
+    precipitation_mm: Optional[float] = None  # forecast hours only
     condition: Optional[str] = None
     time: Optional[str] = None
     temperature_unit: str = "FAHRENHEIT"
     is_historical_average: bool = False
     hourly_forecast: list[HourlyForecastPoint] = Field(default_factory=list)
+
+
+# Where a day's weather came from: Open-Meteo's forecast, what that date is typically like (the same dates in past
+# years, from Open-Meteo's archive: app/services/weather.py), or a developer's override (DEV_WEATHER_OVERRIDES).
+WeatherSource = Literal["forecast", "typical", "override"]
 
 
 class DayWeather(CamelModel):
@@ -35,8 +43,26 @@ class DayWeather(CamelModel):
     sunset: Optional[str] = None
     condition: Optional[str] = None
     temperature_unit: str = "FAHRENHEIT"
+    # Kept for the clients that read it: True exactly when source is "typical" (set from it).
     is_historical_average: bool = False
     hourly_forecast: list[HourlyForecastPoint] = Field(default_factory=list)
+    # None only before validation: days stored before it existed read as "typical" when is_historical_average, else
+    # "forecast".
+    source: Optional[WeatherSource] = None
+    precipitation_mm: Optional[float] = None  # the day's rain: forecast total, or the typical day's mean
+    # Local hours (0-23) the forecast expects rain in (config weather.rainy_hour_*). Empty for typical days: an
+    # average can't say when it will rain.
+    rainy_hours: list[int] = Field(default_factory=list)
+    # The day's highest chance of rain: the forecast's hourly maximum, or for a typical day the share of past years
+    # it rained on that date.
+    max_precipitation_chance: Optional[float] = None
+
+    @model_validator(mode="after")
+    def _source_and_flag_agree(self) -> "DayWeather":
+        if self.source is None:
+            self.source = "typical" if self.is_historical_average else "forecast"
+        self.is_historical_average = self.source == "typical"
+        return self
 
 
 class WaypointWeather(CamelModel):
@@ -131,6 +157,9 @@ class Day(CamelModel):
     weather: Optional[DayWeather] = None
     transit_weather: Optional[TransitWeather] = None
     image_url: Optional[str] = None
+    # Why the planner planned it this way (rain, sunset, typical weather): schemas/day_reasons.py. Empty on days
+    # planned without weather, and on plans made before reasons existed.
+    reasons: list[DayReason] = Field(default_factory=list)
 
 
 class StopOut(CamelModel):

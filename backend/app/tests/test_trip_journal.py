@@ -128,3 +128,45 @@ def test_personal_entry_through_the_api():
     owner_client = _client(db, "owner")
     owner_journal = owner_client.get("/trips/t1/journal").json()["entries"]
     assert not any(e["id"] == created["id"] for e in owner_journal)
+
+
+# --- Each member's final entry, written as they wrap the trip up ---
+
+def test_each_member_writes_one_final_entry_listed_after_the_days():
+    db = FakeDb()
+    _trip(db)
+    client = _client(db, "friend")
+    client.post("/trips/t1/journal", json={"text": "Day one", "day": 1})
+    client.post("/trips/t1/journal", json={"text": "No day"})
+    res = client.put("/trips/t1/journal/final", json={"text": "  What a trip.  "})
+    assert res.status_code == 200, res.text
+    final = res.json()
+    assert (final["text"], final["isFinal"], final["day"], final["isShared"]) == ("What a trip.", True, None, True)
+    again = client.put("/trips/t1/journal/final", json={"text": "Even better looking back", "isShared": False}).json()
+    assert again["id"] == final["id"] and again["createdAt"] == final["createdAt"]  # rewritten, not added
+    entries = client.get("/trips/t1/journal").json()["entries"]
+    assert [e["text"] for e in entries] == ["Day one", "No day", "Even better looking back"]
+    assert _client(db, "owner").get("/trips/t1/journal").json()["entries"][-1]["text"] == "No day"  # theirs: personal
+    assert _client(db, "friend").delete(f"/trips/t1/journal/{final['id']}").status_code == 204  # (the latest client is who's signed in)
+
+
+def test_a_final_entry_needs_words_and_a_started_trip():
+    db = FakeDb()
+    _trip(db, finished=False)
+    client = _client(db, "friend")
+    assert client.put("/trips/t1/journal/final", json={"text": "   "}).status_code == 422
+    assert client.put("/trips/t1/journal/final", json={"text": "Too soon"}).status_code == 409
+    assert _client(db, "stranger").put("/trips/t1/journal/final", json={"text": "Hi"}).status_code in (403, 404)
+
+
+def test_the_final_entry_downloads_as_its_own_document():
+    import io
+    import zipfile
+
+    db = FakeDb()
+    _trip(db)
+    _client(db, "friend").put("/trips/t1/journal/final", json={"text": "So long, Lisbon"})
+    archive = zipfile.ZipFile(io.BytesIO(_client(db, "friend").get("/trips/t1/journal/download").content))
+    assert archive.namelist() == ["Final thoughts - by friend_name.docx"]
+    xml = zipfile.ZipFile(io.BytesIO(archive.read(archive.namelist()[0]))).read("word/document.xml").decode()
+    assert "Final thoughts" in xml and "So long, Lisbon" in xml

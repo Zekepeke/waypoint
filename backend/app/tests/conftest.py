@@ -103,6 +103,7 @@ def _fresh_rate_limits() -> None:
     rate_limit.location_window.reset()
     rate_limit.location_reads_window.reset()
     rate_limit.chat_window.reset()
+    rate_limit.game_window.reset()
 
 
 @pytest.fixture(autouse=True)

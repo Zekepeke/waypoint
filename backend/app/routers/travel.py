@@ -12,7 +12,7 @@ from google.cloud.firestore import Client as FirestoreClient
 from app.dependencies import require_expected_version, require_profile, require_trip_role
 from app.errors import ErrorResponse
 from app.firebase import get_db
-from app.schemas.travel import CheckoffScope, PlaceReviewIn, PlaceReviewsOut, TravelStateOut
+from app.schemas.travel import CheckoffScope, PlaceReviewIn, PlaceReviewsOut, TravelStateOut, TripReviewIn, TripReviewsOut
 from app.schemas.trips import TripOut
 from app.schemas.users import UserOut
 from app.services import travel as service
@@ -114,8 +114,8 @@ def save_place_review(
     caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> PlaceReviewsOut:
-    """Write or edit your review of a place (1-5 whole stars and text). The place must be checked off first (409
-    NOT_CHECKED_OFF). Still open once the trip is completed."""
+    """Write or edit your rating of a place (1-5 whole stars, and text if you like): one you've checked off, or any
+    place on the group's plan (409 NOT_CHECKED_OFF otherwise). Still open once the trip is completed."""
     return service.save_review(db, trip, caller, activity_key, payload)
 
 
@@ -128,3 +128,26 @@ def delete_place_review(
 ) -> PlaceReviewsOut:
     """Delete your own review of a place. 404 PLACE_REVIEW_NOT_FOUND if you haven't reviewed it."""
     return service.delete_review(db, trip, caller, activity_key)
+
+
+@router.get("/{trip_id}/trip-review", response_model=TripReviewsOut, responses=_ERRORS)
+def list_trip_reviews(
+    trip: TripOut = Depends(require_trip_role("member")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripReviewsOut:
+    """Every member's rating of the whole trip, the group's average, and your own (null until you've rated it)."""
+    return service.list_trip_reviews(db, trip, caller.uid)
+
+
+@router.put("/{trip_id}/trip-review", response_model=TripReviewsOut,
+            responses={**_ERRORS, 422: {"model": ErrorResponse}})
+def save_trip_review(
+    payload: TripReviewIn,
+    trip: TripOut = Depends(require_trip_role("member")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> TripReviewsOut:
+    """Rate the whole trip (1-5 whole stars, and closing thoughts if you like). Needed before you end it; still open
+    once it has ended. 409 TRIP_NOT_TRAVELING while it's still being planned."""
+    return service.save_trip_review(db, trip, caller, payload)

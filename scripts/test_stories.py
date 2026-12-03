@@ -8,10 +8,14 @@
     profile   Changing my profile's username and trip style preferences
     trips     Creating and viewing multiple trip plans
     delete    Deleting a trip
+    versions  Restoring a trip's earlier versions (Sprint 3 Story 7)
+    bookings  Importing my own bookings from a confirmation (Sprint 3 Story 8)
+    game      The photo guessing game that builds a trip (Sprint 3 Story 9)
 
 Usage, from anywhere in the repo:
     python3 scripts/test_stories.py                   # every story, backend and frontend
     python3 scripts/test_stories.py voting location   # just these stories
+    python3 scripts/test_stories.py versions bookings game   # the Sprint 3 stories
     python3 scripts/test_stories.py --frontend-only   # or --backend-only
     python3 scripts/test_stories.py --no-emulator     # don't start Firestore (its tests are skipped)
     python3 scripts/test_stories.py -v                # show every test's output, not just failures
@@ -227,6 +231,88 @@ STORIES: dict[str, Story] = {
             # In Firestore (emulator): every subcollection goes with the trip (days, members, recommendations, ...),
             # other trips are left alone, and deleting twice is harmless.
             "app/tests/test_trip_delete.py",
+        ],
+    ),
+    # Planner-page tests for previewing a version and clicking Restore (app/trip-planning) don't exist yet.
+    "versions": Story(
+        title="Restore earlier trip versions",
+        backend=[
+            # One test per acceptance criterion, on the emulator: every edit is listed newest first with who, when and
+            # a summary (an edit that changes nothing adds none); a preview shows the earlier plan and settings with
+            # stops added, removed and moved, and changes nothing; restoring changes the trip and tells open
+            # planners; a restore is a new version and can be undone; a restore from a stale trip, without
+            # expectedVersion or of an unknown version is refused; viewers, strangers and visitors can't see or
+            # restore versions.
+            "app/tests/test_trip_history.py",
+            # The version numbers restores rely on: every edit bumps the trip and its live state, a stale edit is a
+            # 409 and changes nothing, and reads report the version.
+            "app/tests/test_trip_versions.py",
+        ],
+        frontend=[
+            # The history panel: newest first with who, when and what changed; Preview only on earlier versions;
+            # reloading when the trip's version moves; a retry when it can't load; how a restore is named.
+            "src/components/planning/VersionHistoryPanel.test.tsx",
+            # The history button opens the panel, and viewers and visitors don't get it.
+            "src/components/planning/PlanningHeader.test.tsx",
+            # Other members' open planners reload when the version moves (a restore shows up without a refresh).
+            "src/lib/useLiveTrip.test.ts",
+            "src/lib/liveTripRefetch.test.tsx",
+        ],
+    ),
+    # Planner-page tests for removing a booking (app/trip-planning) don't exist yet, and reading real confirmations
+    # is only tested with the model mocked.
+    "bookings": Story(
+        title="Import my own bookings",
+        backend=[
+            # Reading a confirmation: pasted email, a PDF's text and a screenshot each read the right way; every
+            # field the review shows; a bad field dropped, not guessed; matching the booked place by address and
+            # name, and flights by airport; a file that isn't a confirmation, a damaged PDF, empty text and nothing
+            # found; a busy model is retryable; only owners and editors can import, save and remove.
+            "trip_assistant/tests/test_booking_import.py",
+            # Each booking's slot (restaurants and tours at their times, flights departure to arrival, overnight
+            # flights, hotels at check-in); saving puts it in its day and moves what it overlaps; a date outside the
+            # trip saves nothing; the same booking twice is refused; removing it puts back what it made way for, with
+            # meals and travel times worked out again; strangers and stale versions save nothing.
+            "app/tests/test_bookings.py",
+            # Booked flights: kept as printed, built from the confirmation, taking the suggested flight's place on
+            # the first day and giving it back when removed.
+            "app/tests/test_booked_flights.py",
+            # Fixed-time stops the bookings are built on: what they overlap goes back to suggestions, they survive
+            # planning again and date changes, and the assistant edits around them.
+            "app/tests/test_pinned_items.py",
+        ],
+        frontend=[
+            # The Import Booking dialog: pasted text read and every detail editable; saving the corrected booking and
+            # listing what moved; a date outside the trip, an unreadable confirmation, nothing found and a wrong
+            # file type each say why and add nothing; picking the place by hand; saving only the ticked bookings.
+            "src/components/bookings/ImportBookingDialog.test.tsx",
+            # The booking's details on its stop: the Booked tag, type, confirmation number, end time and notes.
+            "src/components/bookings/BookingDetails.test.tsx",
+            # Checking the review (files, airports, dates inside the trip, end after start, hotel check-out), what's
+            # sent, the "what moved" message, and where flights, hotels, restaurants and tours are shown in the day.
+            "src/lib/bookings.test.ts",
+        ],
+    ),
+    "game": Story(
+        title="Photo guessing game",
+        backend=[
+            # Scoring by distance and the city bonus (names, aliases, accents and typos); a round names nothing and
+            # serves its photo through the API; rounds skip places seen recently; keeping and tossing (only after the
+            # guess, changeable), with later rounds leaning toward the countries and kinds kept; removing one place
+            # or the whole suitcase; the suitcase becoming a trip to the most-kept city with its kept places as
+            # must-visits and kept kinds as styles; a place or city the map can't find; another player's round.
+            "app/tests/test_game.py",
+            # The place pool: which landmarks get in (famous enough, a free photo, a 360° street view, not too many
+            # of one kind), summaries, photo credits, the Mapillary lookup, and writing and refreshing the pool.
+            "app/tests/test_game_pool.py",
+        ],
+        frontend=[
+            # The game page: the photo or street view with nothing giving the place away, guessing and the reveal,
+            # Keep and Toss, five rounds and the total, removing from and emptying the suitcase, and planning the
+            # trip (removed again if its plan can't be made).
+            "src/app/game/page.test.tsx",
+            # Distances, how close a guess was, the suitcase by country and the likely destination.
+            "src/lib/game.test.ts",
         ],
     ),
 }

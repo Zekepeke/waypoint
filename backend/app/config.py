@@ -67,11 +67,17 @@ class Settings(BaseSettings):
     chat_messages_per_minute: int = 6
     # Files shared in the assistant chat: each image or PDF is one call to the extract model.
     chat_uploads_per_minute: int = 6
+    # The photo guessing game: rounds, their photos and guesses together (a round is about three calls).
+    game_requests_per_minute: int = 60
     # Events near a trip day (Story 10): Ticketmaster Discovery. Without a key the events list is empty ("not
     # available"), unless events_fixture serves backend/fixtures/ticketmaster_sample.json instead (development only:
     # refused when VERCEL_ENV is production).
     ticketmaster_api_key: str = ""
     events_fixture: bool = False
+    # Development only (tests and demos): a JSON file of weather by date ("2026-12-05": {"precipitationChance": 90,
+    # "rainyHours": [12, 13], "sunset": "16:45"}) laid over the real weather as source "override", which the planner
+    # treats like a forecast (app/services/weather.py). Ignored when VERCEL_ENV is production.
+    dev_weather_overrides: str = ""
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,

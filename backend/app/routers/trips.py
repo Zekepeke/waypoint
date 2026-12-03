@@ -6,6 +6,7 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING, Annotated, Literal, Optional, TypeVar
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, Request, Response, UploadFile, status
+from fastapi.responses import StreamingResponse
 from google.cloud.firestore import Client as FirestoreClient
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
@@ -43,9 +44,12 @@ from app.schemas.trips import (
     CollectionsOut,
     FinishedUpdate,
     AlbumOut,
+    FinalJournalEntryIn,
     JournalEntryIn,
     JournalEntryOut,
     JournalOut,
+    WrappedSnapshotIn,
+    WrappedSnapshotOut,
     AlbumPhotoOut,
     BrowseTripOut,
     SuggestedPageOut,
@@ -1172,24 +1176,28 @@ def set_trip_finished(
                409: {"model": ErrorResponse}},
 )
 def end_trip(
-    trip: TripOut = Depends(require_trip_role("owner")),
+    trip: TripOut = Depends(require_trip_role("member")),
     expected_version: int = Depends(require_expected_version),
     caller: UserOut = Depends(require_profile),
     db: FirestoreClient = Depends(get_db),
 ) -> TripOut:
-    """End the trip for good (the owner only, once its planning is finished): from then on nothing on it can be
-    changed, its plan, album or journal (app/services/trip_ended.py), and it goes on to its review. It can't be
-    undone. 409 TRIP_NOT_FINISHED while it's still being planned, TRIP_ENDED if it already has been, trip_conflict
+    """End the trip for good, for everyone on it (any member, once its planning is finished): from then on nothing on
+    it can be changed, its plan, album, journal, ratings and reviews (app/services/trip_ended.py), and it goes on to
+    its review. It can't be undone. Whoever ends it rates it first (PUT .../trip-review; 409 TRIP_REVIEW_NEEDED until
+    they have). 409
+    TRIP_NOT_FINISHED while it's still being planned, TRIP_ENDED if it already has been, trip_conflict
     if it's no longer at expectedVersion."""
     from datetime import timezone
 
     from app.errors import TripEnded, TripNotFinished, TripNotFound
     from app.repositories import trip_versions as versions, trips as trips_repo
+    from app.services import travel
 
     if trip.ended_at is not None:
         raise TripEnded()
     if trip.finished_at is None:
         raise TripNotFinished("Finish the trip's planning before ending it.")
+    travel.require_trip_review(db, trip, caller)  # 409 TRIP_REVIEW_NEEDED: the owner rates the trip first
 
     def apply(_t, _ref, data):  # type: ignore[no-untyped-def]
         if data.get("endedAt"):
@@ -1485,6 +1493,26 @@ def get_trip_album_image(
     return Response(content=data, media_type=content_type, headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
 
+@router.get(
+    "/{trip_id}/album/download",
+    responses={200: {"content": {"application/zip": {}}}, 401: {"model": ErrorResponse},
+               403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def download_trip_album(
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> StreamingResponse:
+    """Every photo in the album at full size, as a zip (streamed), named by day and place, with their captions in
+    captions.txt. The trip's members only; still works once the trip has ended."""
+    from app.services import trip_album, trip_export
+
+    trip_album.check_member(trip, caller)
+    name = f"{trip_export.safe_name(trip.name or 'Trip')} - Photos.zip"
+    return StreamingResponse(trip_export.album_zip(db, trip), media_type="application/zip",
+                             headers=trip_export.attachment(name))
+
+
 @router.delete(
     "/{trip_id}/album/{photo_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -1542,6 +1570,46 @@ def add_trip_journal_entry(
     return trip_journal.add_entry(db, trip, caller, payload.text, payload.day, payload.location, is_shared=payload.is_shared)
 
 
+@router.get(
+    "/{trip_id}/journal/download",
+    responses={200: {"content": {"application/zip": {}}}, 401: {"model": ErrorResponse},
+               403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def download_trip_journal(
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> Response:
+    """The journal as a zip with one Word document (.docx) per entry: the shared entries and the caller's own
+    personal ones. The trip's members only; still works once the trip has ended."""
+    from app.services import trip_album, trip_export
+
+    trip_album.check_member(trip, caller)
+    name = f"{trip_export.safe_name(trip.name or 'Trip')} - Journal.zip"
+    return Response(content=trip_export.journal_zip(db, trip, caller.uid), media_type="application/zip",
+                    headers=trip_export.attachment(name))
+
+
+@router.put(
+    "/{trip_id}/journal/final",
+    response_model=JournalEntryOut,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse},
+               409: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
+)
+def save_final_journal_entry(
+    payload: FinalJournalEntryIn,
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> JournalEntryOut:
+    """Write or rewrite the caller's final entry about the trip (one each, about the whole trip; written as they wrap
+    it up). Removed like any entry (DELETE .../journal/{id}). The trip's members only, while it's on: 409 TRIP_ENDED
+    once it has ended."""
+    from app.services import trip_journal
+
+    return trip_journal.save_final_entry(db, trip, caller, payload.text, is_shared=payload.is_shared)
+
+
 @router.delete(
     "/{trip_id}/journal/{entry_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -1558,6 +1626,44 @@ def delete_trip_journal_entry(
 
     trip_journal.remove_entry(db, trip, caller, entry_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- A traveler's Trip Wrapped (services/trip_wrapped.py): made once, after the trip, and kept ---
+
+@router.get(
+    "/{trip_id}/wrapped",
+    response_model=WrappedSnapshotOut,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def get_trip_wrapped(
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> WrappedSnapshotOut:
+    """The caller's kept Trip Wrapped for this trip, or an empty one (snapshot null) if it hasn't been made yet."""
+    from app.services import trip_wrapped
+
+    kept = trip_wrapped.get_wrapped(db, trip, caller)
+    return WrappedSnapshotOut.model_validate(kept) if kept else WrappedSnapshotOut()
+
+
+@router.put(
+    "/{trip_id}/wrapped",
+    response_model=WrappedSnapshotOut,
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 404: {"model": ErrorResponse},
+               409: {"model": ErrorResponse}, 413: {"model": ErrorResponse}},
+)
+def save_trip_wrapped(
+    payload: WrappedSnapshotIn,
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(require_profile),
+    db: FirestoreClient = Depends(get_db),
+) -> WrappedSnapshotOut:
+    """Keep the caller's Trip Wrapped the first time it's made (the trip must have ended). If one is already kept,
+    it stays, and is what's returned: a Wrapped is made once."""
+    from app.services import trip_wrapped
+
+    return WrappedSnapshotOut.model_validate(trip_wrapped.save_wrapped(db, trip, caller, payload.snapshot))
 
 
 @router.get(

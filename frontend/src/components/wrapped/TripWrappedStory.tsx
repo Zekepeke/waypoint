@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { albumImage } from "@/lib/albumPhoto";
 import PlaceImage from "@/components/PlaceImage";
@@ -13,11 +13,13 @@ import type {
   TripWorkspace,
   TripWrappedBenchmark,
 } from "@/lib/api";
-import type { PlaceReviews, TravelState } from "@/lib/travel";
+import { mostFavorited, type PlaceReviews, type TravelState, type TripReviews } from "@/lib/travel";
+import type { WrappedSpending } from "@/components/wrapped/wrappedSnapshot";
 import { selectSlides } from "@/components/wrapped/selectSlides";
 import {
   board,
   busiestCheckoffDay,
+  drivenDistance,
   flownDistance,
   groupReviewExtremes,
   journalTotals,
@@ -45,7 +47,12 @@ interface TripWrappedStoryProps {
   reviews?: PlaceReviews | null;
   /** The trip's journal entries (most journaled day, words written). */
   journal?: JournalEntry[];
-  userTrips?: TripResponse[];
+  /** The traveler's trips (only their dates are read), for their own averages. */
+  userTrips?: Pick<TripResponse, "startDate" | "endDate">[];
+  /** What the group actually spent, from the expenses logged on the trip (null: nothing was logged). */
+  spending?: WrappedSpending | null;
+  /** The members' ratings of the trip, with each one's favorite activity. */
+  tripReviews?: TripReviews | null;
   currentUserId?: string;
   currentUsername?: string;
   onClose?: () => void;
@@ -195,8 +202,29 @@ export function formatBenchmarkBadge(
 
 /**
  * Generates a high-resolution 1080x1920 Spotify Wrapped-style image of the finale poster
- * with background trip photos collage, top 5 rated spots, persona badge, and key statistics.
+ * with background trip photos collage, top 5 rated spots, persona badge, key statistics and, when the group logged
+ * its costs, what was spent beside the plan's estimate.
  */
+
+/** What the share image says about the trip's cost: the traveler's share of what was spent, beside the estimate. */
+export interface PosterSpending {
+  /** The plan's estimate per traveler (null when the plan has none). */
+  estimatedUsd: number | null;
+  /** The traveler's share of the costs logged. */
+  spentUsd: number;
+  /** Every logged cost, everyone's together. */
+  groupUsd: number;
+  travelers: number;
+}
+
+/** "$180 under the estimate", "$40 over the estimate", "Right on the estimate"; null without an estimate. */
+export function estimateVerdict(spentUsd: number, estimatedUsd: number | null): string | null {
+  if (estimatedUsd == null) return null;
+  const usd = (n: number) => `$${Math.round(n).toLocaleString()}`;
+  const versus = spentUsd - estimatedUsd;
+  if (Math.abs(versus) < Math.max(1, estimatedUsd * 0.02)) return "Right on the estimate";
+  return versus < 0 ? `${usd(-versus)} under the estimate` : `${usd(versus)} over the estimate`;
+}
 export async function generateWrappedFinaleImage({
   tripName,
   destinationSummary,
@@ -211,8 +239,9 @@ export async function generateWrappedFinaleImage({
   activityPercentile,
   distancePercentile,
   superlatives,
-  topRatedLocations,
+  topRatedLocations: allTopRated,
   backgroundPhotoUrls,
+  spending = null,
 }: {
   tripName: string;
   destinationSummary: string;
@@ -221,7 +250,7 @@ export async function generateWrappedFinaleImage({
   totalStops: number;
   completedCount: number;
   distanceKm: number | null;
-  /** The trip's flight, one way, km: shown for distance when there's no road distance. */
+  /** Every flight of the trip (the way home included), km: shown for distance when there's no driving distance. */
   flownKm?: number | null;
   photosCount: number;
   lengthPercentile?: number;
@@ -230,8 +259,12 @@ export async function generateWrappedFinaleImage({
   superlatives: string[];
   topRatedLocations: { name: string; stars: number; count: number; isReviewed: boolean }[];
   backgroundPhotoUrls: string[];
+  /** What was spent, when the group logged its costs: a band under the stats. */
+  spending?: PosterSpending | null;
 }): Promise<Blob | null> {
   if (typeof document === "undefined") return null;
+  // With the spending band, a place fewer in the top rated, so the card still fits the image.
+  const topRatedLocations = spending ? allTopRated.slice(0, 4) : allTopRated;
   const canvas = document.createElement("canvas");
   const width = 1080;
   const height = 1920;
@@ -242,9 +275,11 @@ export async function generateWrappedFinaleImage({
 
   function drawRoundRect(x: number, y: number, w: number, h: number, r: number) {
     if (!ctx) return;
-    if (typeof (ctx as any).roundRect === "function") {
+    // Not in every browser's canvas (nor jsdom's): drawn by hand below without it.
+    const canvasCtx = ctx as CanvasRenderingContext2D & { roundRect?: CanvasRenderingContext2D["roundRect"] };
+    if (typeof canvasCtx.roundRect === "function") {
       ctx.beginPath();
-      (ctx as any).roundRect(x, y, w, h, r);
+      canvasCtx.roundRect(x, y, w, h, r);
       ctx.closePath();
       return;
     }
@@ -352,6 +387,7 @@ export async function generateWrappedFinaleImage({
   const destH = 45;
   const personaH = travelerPersona.tagline ? 78 : 44;
   const statsH = 130;
+  const spendH = spending ? 116 + 28 : 0; // the band and the gap above it
   const topLocHeaderH = topRatedLocations.length > 0 ? 36 : 0;
   const topLocRowsH = topRatedLocations.length * 78;
   const badgesHeaderH = superlatives.length > 0 ? 32 : 0;
@@ -368,6 +404,7 @@ export async function generateWrappedFinaleImage({
     personaH +
     32 + // gap
     statsH +
+    spendH +
     40 + // gap
     topLocHeaderH +
     topLocRowsH +
@@ -468,9 +505,9 @@ export async function generateWrappedFinaleImage({
   // Only stats the trip has: a road distance, else the flight's, else no distance tile at all.
   const distanceStat =
     distanceKm != null && distanceKm > 0
-      ? { val: `${distanceKm} km`, top: distancePercentile != null ? formatBenchmarkBadge("distance", distancePercentile) : "Driven" }
+      ? { val: `${distanceKm.toLocaleString()} km`, top: distancePercentile != null ? formatBenchmarkBadge("distance", distancePercentile) : "Driven" }
       : flownKm != null && flownKm > 0
-      ? { val: `${flownKm} km`, top: "Flown each way" }
+      ? { val: `${flownKm.toLocaleString()} km`, top: "Flown" }
       : null;
   const allStats = [
     {
@@ -520,8 +557,55 @@ export async function generateWrappedFinaleImage({
     ctx.restore();
   });
 
+  // 8b. What was spent: the traveler's share, the plan's estimate, and the group's total
+  curY += colH;
+  if (spending) {
+    curY += 28;
+    const bandH = 116;
+    const bandX = cardX + pad;
+    ctx.save();
+    ctx.fillStyle = "rgba(255, 232, 105, 0.08)";
+    ctx.strokeStyle = "rgba(255, 232, 105, 0.45)";
+    ctx.lineWidth = 1.5;
+    drawRoundRect(bandX, curY, gridW, bandH, 16);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#ffe869";
+    ctx.font = "900 15px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText("💸 WHAT THE TRIP COST", bandX + 20, curY + 30);
+    const verdict = estimateVerdict(spending.spentUsd, spending.estimatedUsd);
+    if (verdict) {
+      ctx.fillStyle = spending.estimatedUsd != null && spending.spentUsd <= spending.estimatedUsd ? "#1ed760" : "#ff7aa8";
+      ctx.font = "800 15px -apple-system, BlinkMacSystemFont, sans-serif";
+      ctx.textAlign = "right";
+      ctx.fillText(verdict, bandX + gridW - 20, curY + 30);
+      ctx.textAlign = "left";
+    }
+
+    const usd = (n: number) => `$${Math.round(n).toLocaleString()}`;
+    const cols = [
+      { label: "YOU SPENT", val: usd(spending.spentUsd), color: "#ffe869" },
+      spending.estimatedUsd != null && { label: "ESTIMATED", val: usd(spending.estimatedUsd), color: "#ffffff" },
+      spending.travelers > 1 && { label: `GROUP TOTAL · ${spending.travelers}`, val: usd(spending.groupUsd), color: "#ffffff" },
+    ].filter((c): c is { label: string; val: string; color: string } => Boolean(c));
+    const colWidth = (gridW - 40) / cols.length;
+    cols.forEach((c, i) => {
+      const x = bandX + 20 + i * colWidth;
+      ctx.fillStyle = "rgba(255, 255, 255, 0.5)";
+      ctx.font = "900 12px -apple-system, BlinkMacSystemFont, sans-serif";
+      ctx.fillText(c.label, x, curY + 62);
+      ctx.fillStyle = c.color;
+      ctx.font = "900 28px -apple-system, BlinkMacSystemFont, sans-serif";
+      ctx.fillText(c.val, x, curY + 96);
+    });
+    ctx.restore();
+    curY += bandH;
+  }
+
   // 9. TOP RATED LOCATIONS (only places the trip's members reviewed; none, no section)
-  curY += colH + 48;
+  curY += 48;
   if (topRatedLocations.length > 0) {
     ctx.fillStyle = "#1ed760";
     ctx.font = "900 22px -apple-system, BlinkMacSystemFont, sans-serif";
@@ -631,6 +715,8 @@ export default function TripWrappedStory({
   reviews,
   journal = [],
   userTrips = [],
+  spending = null,
+  tripReviews = null,
   currentUserId,
   onClose,
 }: TripWrappedStoryProps) {
@@ -645,7 +731,12 @@ export default function TripWrappedStory({
   const [photoSharedMessage, setPhotoSharedMessage] = useState<string | null>(null);
   const [backgroundPhotoUrls, setBackgroundPhotoUrls] = useState<string[]>([]);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
-  const [shareBlob, setShareBlob] = useState<Blob | null>(null);
+  // The poster made for sharing, and a URL of it for the share sheet's preview (made with it, revoked with the next).
+  const [share, setShare] = useState<{ blob: Blob; url: string } | null>(null);
+  const shareUrl = useRef<string | null>(null);
+  useEffect(() => () => {
+    if (shareUrl.current) URL.revokeObjectURL(shareUrl.current);
+  }, []);
 
   // Preload background photos sampled throughout the entire trip for the finale collage
   useEffect(() => {
@@ -727,6 +818,18 @@ export default function TripWrappedStory({
   }, [plan, trip]);
 
   const targetBudgetUsd = trip.preferences?.budget ?? null;
+  // What was actually spent, from the expenses the group logged: the traveler's own share, and everyone's together.
+  const spentUsd = spending ? spending.myShareCents / 100 : null;
+  const groupSpentUsd = spending ? spending.groupCents / 100 : null;
+  const posterSpending = useMemo<PosterSpending | null>(
+    () => (spending && spentUsd != null && groupSpentUsd != null
+      ? { estimatedUsd: actualCostUsd, spentUsd, groupUsd: groupSpentUsd, travelers: spending.travelers }
+      : null),
+    [spending, spentUsd, groupSpentUsd, actualCostUsd],
+  );
+  // The members' favorite activities: the one most of them picked, and the traveler's own pick.
+  const fanFavorite = useMemo(() => mostFavorited(tripReviews), [tripReviews]);
+  const myFavorite = tripReviews?.mine?.favoriteName ? tripReviews.mine : null;
   const totalStops = allActivities.length || plan?.stops?.length || trip.stops?.length || 0;
   const stopsPerDay = (totalStops / daysCount).toFixed(1);
 
@@ -752,11 +855,10 @@ export default function TripWrappedStory({
   const avgRating =
     totalReviews > 0 ? (reviewsList.reduce((sum, r) => sum + r.stars, 0) / totalReviews).toFixed(1) : null;
 
-  const distanceKm =
-    workspace.route?.distanceMeters != null && workspace.route.distanceMeters > 0
-      ? Math.round(workspace.route.distanceMeters / 1000)
-      : null;
-  const flown = useMemo(() => flownDistance(trip.flightRoute), [trip.flightRoute]);
+  // The whole drive (a round trip's way home included) and each day's share; every flight, the way home included.
+  const driven = useMemo(() => drivenDistance(trip, plan, workspace.route), [trip, plan, workspace.route]);
+  const distanceKm = driven?.km ?? null;
+  const flown = useMemo(() => flownDistance(trip), [trip]);
 
   // Platform benchmarks: only ones with a real platform average to compare against
   const benchmarksMap = benchmark?.benchmarks ?? {};
@@ -991,17 +1093,26 @@ export default function TripWrappedStory({
       });
     }
 
-    // COST, as the plan totals it
-    if (actualCostUsd != null) {
+    // COST: what the plan estimated per traveler, and what was actually spent (the expenses the group logged)
+    if (actualCostUsd != null || spentUsd != null) {
       const extreme = costBench != null && (costBench.percentile >= 75 || costBench.percentile <= 25);
+      const usd = (n: number) => `$${Math.round(n).toLocaleString()}`;
+      // The big number: what the traveler really spent when the group logged it, else the plan's estimate.
+      const headline = spentUsd ?? actualCostUsd!;
+      const versus = spentUsd != null && actualCostUsd != null ? spentUsd - actualCostUsd : null;
+      const versusNote = versus == null ? undefined : estimateVerdict(spentUsd!, actualCostUsd) ?? undefined;
       list.push({
         id: "cost_vs_average",
-        score: 65 + (extreme ? 15 : 0) + (targetBudgetUsd != null ? 5 : 0),
+        score: 65 + (extreme ? 15 : 0) + (targetBudgetUsd != null ? 5 : 0) + (spentUsd != null ? 10 : 0),
         topics: ["stats"],
         theme: "from-[#0b1c05] via-[#163808] to-[#050f02]",
         render: () => (
-          <SlideFrame sticker="ESTIMATED ITINERARY COST" stickerColor="bg-[#ffe869]" rotate="-rotate-1" kicker="What your plan came to, per traveler" kickerClass="text-[#ffe869]">
-            <BigStat value={`$${Math.round(actualCostUsd).toLocaleString()}`} unitClass="text-[#ffe869]" />
+          <SlideFrame
+            sticker={spentUsd != null && actualCostUsd != null ? "ESTIMATED VS. REAL COST" : spentUsd != null ? "WHAT YOU SPENT" : "ESTIMATED ITINERARY COST"}
+            stickerColor="bg-[#ffe869]" rotate="-rotate-1"
+            kicker={spentUsd != null ? "What you really spent, from the costs the group logged" : "What your plan came to, per traveler"}
+            kickerClass="text-[#ffe869]">
+            <BigStat value={usd(headline)} unitClass="text-[#ffe869]" />
             <Panel borderClass="border-[#ffe869]/40">
               {costBench && (
                 <div className="flex items-center justify-between border-b border-white/10 pb-2.5 mb-4">
@@ -1015,17 +1126,29 @@ export default function TripWrappedStory({
                 </div>
               )}
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-left">
-                <StatTile label="Per Day" value={`$${Math.round(actualCostUsd / daysCount).toLocaleString()}`} valueClass="text-[#ffe869]" />
+                {actualCostUsd != null && (
+                  <StatTile label="Estimated" value={usd(actualCostUsd)} valueClass={spentUsd != null ? "text-white" : "text-[#ffe869]"}
+                    note="The plan, per traveler" />
+                )}
+                {spentUsd != null && (
+                  <StatTile label="Actually spent" value={usd(spentUsd)} valueClass="text-[#ffe869]"
+                    note={versusNote ?? `Your share of ${spending!.expenses} logged ${spending!.expenses === 1 ? "cost" : "costs"}`} />
+                )}
+                {groupSpentUsd != null && spending!.travelers > 1 && (
+                  <StatTile label="Group total" value={usd(groupSpentUsd)} valueClass="text-white"
+                    note={`${spending!.travelers} travelers`} />
+                )}
+                <StatTile label="Per Day" value={usd(headline / daysCount)} valueClass="text-[#ffe869]" />
                 {targetBudgetUsd != null && (
                   <StatTile
                     label="Your Budget"
-                    value={`$${Math.round(targetBudgetUsd).toLocaleString()}`}
+                    value={usd(targetBudgetUsd)}
                     valueClass="text-[#ffe869]"
-                    note={actualCostUsd <= targetBudgetUsd ? "✓ Within budget" : "Over budget"}
+                    note={headline <= targetBudgetUsd ? "✓ Within budget" : "Over budget"}
                   />
                 )}
                 {costBench && (
-                  <StatTile label="Waypoint Avg" value={`$${Math.round(costBench.platformAverage).toLocaleString()}`} valueClass="text-white" />
+                  <StatTile label="Waypoint Avg" value={usd(costBench.platformAverage)} valueClass="text-white" />
                 )}
               </div>
             </Panel>
@@ -1044,7 +1167,24 @@ export default function TripWrappedStory({
         render: () => (
           <SlideFrame sticker="HIGHWAY ODOMETER" stickerColor="bg-[#00f0ff]" rotate="-rotate-2" kicker="Windows down, endless horizons" kickerClass="text-[#00f0ff]">
             <BigStat value={distanceKm.toLocaleString()} unit="KM" unitClass="text-[#00f0ff]" />
-            <div className="mt-2 text-base font-black text-[#00f0ff]">{Math.round(distanceKm / 1.609).toLocaleString()} miles on the road</div>
+            <div className="mt-2 text-base font-black text-[#00f0ff]">
+              {Math.round(distanceKm / 1.609).toLocaleString()} miles on the road{driven?.roundTrip ? " · there and back" : ""}
+            </div>
+            {driven && driven.days.length > 1 && (
+              <Panel borderClass="border-[#00f0ff]/40">
+                <div className="space-y-2 text-left">
+                  {driven.days.slice(0, 7).map((d) => (
+                    <div key={d.day} className="flex items-center justify-between gap-3 text-sm font-bold text-white">
+                      <span className="min-w-0 truncate">Day {d.day} · {d.label}</span>
+                      <span className="shrink-0 text-[#00f0ff]">{d.km.toLocaleString()} km</span>
+                    </div>
+                  ))}
+                  {driven.days.length > 7 && (
+                    <p className="text-xs text-white/60">+ {driven.days.length - 7} more driving days</p>
+                  )}
+                </div>
+              </Panel>
+            )}
             {distanceBench && (
               <Panel borderClass="border-[#00f0ff]/40">
                 <div className="grid grid-cols-2 gap-3 text-left">
@@ -1073,13 +1213,18 @@ export default function TripWrappedStory({
           <SlideFrame sticker="✈️ AIR MILES" stickerColor="bg-[#7dd3fc]" rotate="rotate-1" kicker="You took to the skies" kickerClass="text-[#7dd3fc]">
             <BigStat value={flown.km.toLocaleString()} unit="KM" unitClass="text-[#7dd3fc]" />
             <div className="mt-2 text-base font-black text-[#7dd3fc]">
-              flown each way · {Math.round(flown.km / 1.609).toLocaleString()} miles
+              {flown.roundTrip ? "flown there and back" : "flown"} · {Math.round(flown.km / 1.609).toLocaleString()} miles
             </div>
             <Panel borderClass="border-[#7dd3fc]/40">
               <div className="space-y-2 text-left">
-                {flown.legs.map((leg, i) => (
+                {flown.legs.slice(0, 8).map((leg, i) => (
                   <div key={i} className="flex items-center justify-between text-sm font-bold text-white">
-                    <span className="font-mono">{leg.from} → {leg.to}</span>
+                    <span className="font-mono">
+                      {leg.from} → {leg.to}
+                      <span className="ml-2 font-sans text-[10px] uppercase tracking-wider text-white/50">
+                        {leg.part === "out" ? "Out" : leg.part === "home" ? "Home" : "Between stops"}
+                      </span>
+                    </span>
                     <span className="text-[#7dd3fc]">{leg.km.toLocaleString()} km</span>
                   </div>
                 ))}
@@ -1316,6 +1461,36 @@ export default function TripWrappedStory({
         `${p.count} reviews`);
     }
 
+    // FAVORITES: the activity most of the trip picked as their favorite (and the traveler's own pick, if another)
+    if (fanFavorite) {
+      const pickers = fanFavorite.uids.map((u) =>
+        u === myUid ? "You" : `@${tripReviews?.reviews.find((r) => r.uid === u)?.username || "traveler"}`);
+      const ownOther = myFavorite && myFavorite.favoriteKey !== fanFavorite.key ? myFavorite : null;
+      list.push({
+        id: "fan_favorite",
+        score: 86 + (fanFavorite.count > 1 ? 6 : 0),
+        topics: fanFavorite.count > 1 ? ["reviews", "group"] : ["reviews"],
+        theme: "from-[#2a0517] via-[#5c0a33] to-[#14020b]",
+        render: () => (
+          <SlideFrame sticker="❤️ FAN FAVORITE" stickerColor="bg-[#ff007f]" rotate="rotate-1"
+            kicker={fanFavorite.count > 1 ? `${fanFavorite.count} of you picked it as the best of the trip` : "Picked as the best of the trip"}
+            kickerClass="text-[#ff7aa8]">
+            <div className="mt-4 text-4xl sm:text-6xl font-black tracking-tight text-white leading-tight">{fanFavorite.name}</div>
+            {fanFavorite.day != null && <div className="mt-2 text-sm font-bold text-white/60">Day {fanFavorite.day}</div>}
+            <Panel borderClass="border-[#ff007f]/40">
+              <div className="text-[10px] uppercase font-black tracking-wider text-white/50">Picked by</div>
+              <div className="mt-1 text-base sm:text-lg font-extrabold text-[#ff7aa8]">{pickers.join(", ")}</div>
+              {ownOther && (
+                <div className="mt-3 text-sm font-bold text-white/70">
+                  Your own favorite: <span className="text-white">{ownOther.favoriteName}</span>
+                </div>
+              )}
+            </Panel>
+          </SlideFrame>
+        ),
+      });
+    }
+
     // PHOTOS: the album, where it was shot, and its busiest spot
     if (photos.length >= 3) {
       list.push({
@@ -1375,6 +1550,27 @@ export default function TripWrappedStory({
                 {hotspot.count} photos taken here
               </span>
               <WrappedPhotoPreview tripId={trip.id} photo={hotspot.sample} />
+            </Panel>
+          </SlideFrame>
+        ),
+      });
+    }
+
+    // FINAL THOUGHTS: the traveler's own final journal entry about the trip
+    const myFinal = journal.find((e) => e.isFinal && e.createdBy === myUid && e.text.trim());
+    if (myFinal) {
+      list.push({
+        id: "final_thoughts",
+        score: 84 + (myFinal.text.trim().length > 80 ? 4 : 0),
+        topics: ["journal"],
+        theme: "from-[#1a1205] via-[#3d2a0a] to-[#0d0902]",
+        render: () => (
+          <SlideFrame sticker="🖋️ FINAL THOUGHTS" stickerColor="bg-[#fbbf24]" rotate="-rotate-1"
+            kicker="The last page of your journal" kickerClass="text-[#fbbf24]">
+            <Panel borderClass="border-[#fbbf24]/40">
+              <p className="text-base sm:text-xl font-bold italic leading-relaxed text-white whitespace-pre-line">
+                &ldquo;{myFinal.text.trim()}&rdquo;
+              </p>
             </Panel>
           </SlideFrame>
         ),
@@ -1525,10 +1721,11 @@ export default function TripWrappedStory({
 
     return list;
   }, [
-    daysCount, lengthBench, userStats, actualCostUsd, costBench, targetBudgetUsd, distanceKm, distanceBench, flown,
+    daysCount, lengthBench, userStats, actualCostUsd, spentUsd, groupSpentUsd, spending, costBench, targetBudgetUsd, distanceKm, driven, distanceBench, flown,
     allActivities.length, travelerPersona, topCategories, totalStops, stopsPerDay, activityBench, diningCount,
     completedCount, avgRating, totalReviews, completionRate, busiestDay, personalReviews, groupReviews, placeInfo,
     photoOf, trip.id, myUid, photos, photoBench, photoPlaces, journalDay, journalStats, groupBoards, squad,
+    fanFavorite, myFavorite, tripReviews, journal,
   ]);
 
   // The intro and finale always show; between them, the best MAX_MIDDLE_SLIDES the trip has data for.
@@ -1627,8 +1824,10 @@ export default function TripWrappedStory({
       superlatives,
       topRatedLocations,
       backgroundPhotoUrls,
+      spending: posterSpending,
     });
   }, [
+    posterSpending,
     trip.name,
     trip.destinationSummary,
     travelerPersona,
@@ -1653,7 +1852,10 @@ export default function TripWrappedStory({
       if (!blob) {
         blob = new Blob(["wrapped-poster"], { type: "image/png" });
       }
-      setShareBlob(blob);
+      if (shareUrl.current) URL.revokeObjectURL(shareUrl.current);
+      const url = URL.createObjectURL(blob);
+      shareUrl.current = url;
+      setShare({ blob, url });
       setIsShareModalOpen(true);
     } catch {
       setPhotoSharedMessage("⚠️ Failed to generate photo");
@@ -1941,7 +2143,7 @@ export default function TripWrappedStory({
                           <div className="text-[10px] text-[#ffe869]/90 font-bold">
                             {distanceKm != null
                               ? formatBenchmarkBadge("distance", distanceBench?.percentile) || "Driven"
-                              : "Flown each way"}
+                              : flown?.roundTrip ? "Flown, there and back" : "Flown"}
                           </div>
                         </div>
                       )}
@@ -1956,6 +2158,38 @@ export default function TripWrappedStory({
                         <div className="text-[10px] text-[#ff007f]/90 font-bold">Shared Album</div>
                       </div>
                     </div>
+
+                    {/* What was spent, when the group logged its costs (on the share image too) */}
+                    {posterSpending && (
+                      <div className="mt-3 rounded-xl bg-[#ffe869]/10 p-3 border border-[#ffe869]/40 text-left shadow-[3px_3px_0px_rgba(0,0,0,0.8)]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[10px] uppercase font-black tracking-wider text-[#ffe869]">💸 What the trip cost</span>
+                          {estimateVerdict(posterSpending.spentUsd, posterSpending.estimatedUsd) && (
+                            <span className="text-[10px] font-black text-white/80">
+                              {estimateVerdict(posterSpending.spentUsd, posterSpending.estimatedUsd)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap gap-x-6 gap-y-1">
+                          <div>
+                            <div className="text-[10px] uppercase font-black tracking-wider text-white/50">You spent</div>
+                            <div className="text-xl font-black text-[#ffe869]">${Math.round(posterSpending.spentUsd).toLocaleString()}</div>
+                          </div>
+                          {posterSpending.estimatedUsd != null && (
+                            <div>
+                              <div className="text-[10px] uppercase font-black tracking-wider text-white/50">Estimated</div>
+                              <div className="text-xl font-black text-white">${Math.round(posterSpending.estimatedUsd).toLocaleString()}</div>
+                            </div>
+                          )}
+                          {posterSpending.travelers > 1 && (
+                            <div>
+                              <div className="text-[10px] uppercase font-black tracking-wider text-white/50">Group total</div>
+                              <div className="text-xl font-black text-white">${Math.round(posterSpending.groupUsd).toLocaleString()}</div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
                     {/* TOP RATED LOCATIONS: only places the trip's members reviewed */}
                     {topRatedLocations.length > 0 && (
@@ -2110,7 +2344,8 @@ export default function TripWrappedStory({
         <WrappedShareModal
           isOpen={isShareModalOpen}
           onClose={() => setIsShareModalOpen(false)}
-          blob={shareBlob}
+          blob={share?.blob ?? null}
+          previewUrl={share?.url ?? null}
           tripName={trip.name}
           daysCount={daysCount}
           totalStops={totalStops}
@@ -2243,6 +2478,8 @@ interface WrappedShareModalProps {
   isOpen: boolean;
   onClose: () => void;
   blob: Blob | null;
+  /** A URL of `blob`, owned (and revoked) by the story. */
+  previewUrl: string | null;
   tripName: string;
   daysCount: number;
   totalStops: number;
@@ -2254,6 +2491,7 @@ function WrappedShareModal({
   isOpen,
   onClose,
   blob,
+  previewUrl,
   tripName,
   daysCount,
   totalStops,
@@ -2261,16 +2499,6 @@ function WrappedShareModal({
   onMessage,
 }: WrappedShareModalProps) {
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!blob) return;
-    const url = URL.createObjectURL(blob);
-    setPreviewUrl(url);
-    return () => {
-      URL.revokeObjectURL(url);
-    };
-  }, [blob]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

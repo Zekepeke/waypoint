@@ -1467,6 +1467,12 @@ export interface PlanDayWeather {
   temperatureUnit?: string;
   isHistoricalAverage?: boolean;
   hourlyForecast?: PlanHourlyForecastPoint[];
+  /** "typical": what the date is usually like (past years); isHistoricalAverage is true exactly then. */
+  source?: "forecast" | "typical" | "override";
+  precipitationMm?: number | null;
+  /** Local hours (0-23) the forecast expects rain in; empty for typical days. */
+  rainyHours?: number[];
+  maxPrecipitationChance?: number | null;
 }
 
 export interface PlanWaypointWeather {
@@ -1553,6 +1559,23 @@ export interface PlanDay {
   weather?: PlanDayWeather | null;
   transitWeather?: PlanTransitWeather | null;
   imageUrl?: string | null;
+  /** Why the planner planned the day this way (lib/dayReasons.ts words them). Absent on older plans. */
+  reasons?: PlanDayReason[];
+}
+
+/** The codes the backend uses (recommendation_system/schemas/day_reasons.py). */
+export type DayReasonCode =
+  | "rain_moved"
+  | "rain_indoor_hours"
+  | "must_visit_in_rain"
+  | "sunset"
+  | "typical_weather"
+  | "regenerated";
+
+export interface PlanDayReason {
+  code: DayReasonCode;
+  /** Dates are YYYY-MM-DD, times HH:MM. */
+  params?: Record<string, string | number | boolean>;
 }
 
 export interface PlanLeg {
@@ -2014,9 +2037,12 @@ export interface JournalEntry {
   day: number | null;
   location: AlbumLocation | null;
   isShared?: boolean;
+  /** A member's final entry about the whole trip, written as they wrap it up (one each; no day or place). */
+  isFinal?: boolean;
   createdBy: string;
   createdByUsername: string | null;
   createdAt: string;
+  updatedAt?: string | null;
 }
 
 export function getTripJournal(tripId: string): Promise<{ entries: JournalEntry[] }> {
@@ -2028,6 +2054,13 @@ export function addJournalEntry(
   entry: { text: string; day: number | null; location: AlbumLocation | null; isShared?: boolean },
 ): Promise<JournalEntry> {
   return request(`/trips/${encodeURIComponent(tripId)}/journal`, { method: "POST", body: JSON.stringify(entry) });
+}
+
+/** Write or rewrite the member's final journal entry about the trip (one each). Refused once the trip has ended. */
+export function saveFinalJournalEntry(tripId: string, text: string, isShared = true): Promise<JournalEntry> {
+  return request(`/trips/${encodeURIComponent(tripId)}/journal/final`, {
+    method: "PUT", body: JSON.stringify({ text, isShared }),
+  });
 }
 
 export function deleteJournalEntry(tripId: string, entryId: string): Promise<void> {
@@ -2064,6 +2097,30 @@ export async function fetchAlbumImage(tripId: string, photoId: string, size: "th
   );
   if (!res.ok) throw await errorFromResponse(res);
   return res.blob();
+}
+
+/** The file name a download's Content-Disposition gives, else `fallback`. */
+function attachmentName(res: Response, fallback: string): string {
+  const match = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "");
+  return match?.[1] ?? fallback;
+}
+
+/**
+ * Download one of the trip's memories as a zip, with the member's token (a plain link can't send one): "album", every
+ * photo at full size; "journal", a .docx per entry (the shared ones and the member's own).
+ */
+export async function downloadTripMemories(tripId: string, what: "album" | "journal"): Promise<void> {
+  const res = await fetch(apiUrl(`/trips/${encodeURIComponent(tripId)}/${what}/download`), { headers: await authHeaders() });
+  if (!res.ok) throw await errorFromResponse(res);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = attachmentName(res, what === "album" ? "Trip photos.zip" : "Trip journal.zip");
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function getTripPreview(tripId: string, signedIn = false): Promise<TripPreview> {
@@ -2121,6 +2178,25 @@ export function getTripBenchmark(tripId: string, token?: string): Promise<TripWr
     { method: "GET" },
     token,
   );
+}
+
+/** A traveler's kept Trip Wrapped (backend services/trip_wrapped.py): what it was made from, saved the first time
+ * it's opened after the trip; `snapshot` is null until then. The page owns the snapshot's shape. */
+export interface KeptWrapped<T> {
+  snapshot: T | null;
+  generatedAt: string | null;
+}
+
+export function getTripWrapped<T>(tripId: string): Promise<KeptWrapped<T>> {
+  return request<KeptWrapped<T>>(`/trips/${encodeURIComponent(tripId)}/wrapped`, { method: "GET" });
+}
+
+/** Keep this Wrapped; if one was kept already (another tab, another device), that one is returned instead. */
+export function saveTripWrapped<T>(tripId: string, snapshot: T): Promise<KeptWrapped<T>> {
+  return request<KeptWrapped<T>>(`/trips/${encodeURIComponent(tripId)}/wrapped`, {
+    method: "PUT",
+    body: JSON.stringify({ snapshot }),
+  });
 }
 
 export interface RoadTripRouteValidationPayload {
@@ -2785,4 +2861,70 @@ export async function removeBooking(tripId: string, itemId: string, token?: stri
   );
   rememberTripVersion(tripId, removed.version);
   return { restored: removed.restored ?? [], flightRestored: Boolean(removed.flightRestored) };
+}
+
+// ---- Regenerating one day (Story 11) ------------------------------------------------------------------------------
+
+/** How the traveler wants one day planned again. "default" pace is the trip's own. */
+export interface DayConstraints {
+  pace: "default" | "relaxed";
+  indoorOnly: boolean;
+  avoid: { placeIds: string[]; categories: string[] };
+}
+
+/** A regenerated day before it's saved: the day, its hash (Apply sends it back) and the before/after diff the trip page
+ * previews like an assistant change. */
+export interface RegeneratedDay {
+  day: PlanDay;
+  hash: string;
+  preview: { days: import("@/lib/assistant").AssistantDayDiff[] };
+}
+
+export interface RegeneratedDayApplied {
+  /** The change set it was saved as: Undo is POST /trips/{tripId}/assistant/changes/{changeId}/undo. */
+  changeId: string;
+  day: PlanDay;
+  version: number;
+}
+
+export const REGENERATE_PREVIEW_CHANGED_CODE = "REGENERATE_PREVIEW_CHANGED";
+
+const regenerateUrl = (tripId: string, date: string, step: "preview" | "apply") =>
+  `/trips/${encodeURIComponent(tripId)}/plan/days/${encodeURIComponent(date)}/regenerate/${step}`;
+
+/** Plan one day again with these settings. Nothing is saved. 400 (with the reason) for a day that can't be. */
+export function previewDayRegeneration(
+  tripId: string,
+  date: string,
+  constraints: DayConstraints,
+  excludeIds: string[] = [],
+): Promise<RegeneratedDay> {
+  return request<RegeneratedDay>(regenerateUrl(tripId, date, "preview"), {
+    method: "POST",
+    body: JSON.stringify({ constraints, excludeIds }),
+  });
+}
+
+/** Save the previewed day. 409 when it would come out differently now (REGENERATE_PREVIEW_CHANGED) or the trip changed
+ * (trip_conflict): preview it again. */
+export async function applyDayRegeneration(
+  tripId: string,
+  date: string,
+  constraints: DayConstraints,
+  excludeIds: string[],
+  hash: string,
+): Promise<RegeneratedDayApplied> {
+  const applied = await request<RegeneratedDayApplied>(
+    `${regenerateUrl(tripId, date, "apply")}?${expectedVersion(tripId)}`,
+    { method: "POST", body: JSON.stringify({ constraints, excludeIds, hash }) },
+  );
+  rememberTripVersion(tripId, applied.version);
+  return applied;
+}
+
+/** True when a regenerated day can't be applied because the trip changed since its preview. */
+export function isStaleRegeneration(err: unknown): boolean {
+  return (
+    isTripConflict(err) || (err instanceof ApiError && err.status === 409 && err.code === REGENERATE_PREVIEW_CHANGED_CODE)
+  );
 }

@@ -173,6 +173,26 @@ usual_hours:
   nature:          "Mo-Su 06:00-20:00"
   beach:           "Mo-Su 06:00-21:00"
 
+# How a day's weather shapes its plan (scheduling/weather_rules.py). Only a forecast (or a developer's override)
+# moves a day or keeps a place out of rainy hours; a typical day past the forecast never does. Daylight applies to any
+# day with a sunset. Weather never changes a place's score or the search.
+weather:
+  swap_rain_chance: 60          # a date this likely to rain trades its outdoor-heavy day for a drier date's
+  rainy_hour_chance: 50         # a forecast hour is rainy when it's this likely...
+  rainy_hour_mm: 0.2            # ...and brings this much rain
+  daylight_margin_min: 30       # a place that needs daylight ends this long before sunset
+  daylight_categories: [park, nature, beach, viewpoint]
+  indoor_types: [visitor_center]   # never outdoors, whatever its category
+  outdoor_categories: [plaza]      # outdoors, but fine after dark
+  outdoor_types: [public_art]      # a sculpture or mural, with or without a summary
+  outdoor_landmark_categories: [landmark]
+  # in a landmark's one-line summary ("Sea fortress by Helsinki") or name ("Akershus Fortress")
+  outdoor_kinds: [statue, fountain, monument, memorial, bridge, square, ruins, pier, castle, fortress, cemetery,
+                  sculpture, sculpture garden, statue garden, stamp battery]
+  outdoor_museum_kinds: [open-air museum, open air museum]  # museums only by these: a "memorial museum" is indoors
+  # of those, the ones that need daylight like parks do (grounds that close or go dark)
+  daylight_kinds: [fortress, cemetery, ruins, sculpture garden, statue garden, open-air museum, open air museum]
+
 # User-facing trip styles -> categories. Adding a style = a block here, no code change.
 styles:
   sightseeing:   {label: Sightseeing,   categories: [landmark, viewpoint, plaza, worship]}

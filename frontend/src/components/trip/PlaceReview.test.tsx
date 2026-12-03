@@ -15,15 +15,15 @@ describe("reviewing a place (Story 5)", () => {
     expect(onSave).toHaveBeenCalledWith(4, "Worth the queue");
   });
 
-  it("needs stars and some words before it saves", async () => {
+  it("needs stars before it saves, but the words are optional", async () => {
     const onSave = vi.fn(async () => {});
     render(<PlaceReview placeName="Belém Tower" onSave={onSave} onCancel={vi.fn()} />);
     await userEvent.click(screen.getByRole("button", { name: "Save review" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Pick from 1 to 5 stars.");
+    expect(onSave).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("radio", { name: /^5 stars/ }));
     await userEvent.click(screen.getByRole("button", { name: "Save review" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Write a few words about it.");
-    expect(onSave).not.toHaveBeenCalled();
+    expect(onSave).toHaveBeenCalledWith(5, "");
   });
 
   it("can be skipped", async () => {

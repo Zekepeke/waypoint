@@ -23,11 +23,11 @@ function fakeImage(width: number, height: number, sizes: number[]) {
   const drawn: { width: number; height: number }[] = [];
   let call = 0;
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) {
-    const canvas = this;
     return {
       fillStyle: "",
       fillRect: vi.fn(),
-      drawImage: vi.fn(() => drawn.push({ width: canvas.width, height: canvas.height })),
+      // An arrow function: `this` is still the canvas being drawn on.
+      drawImage: vi.fn(() => drawn.push({ width: this.width, height: this.height })),
     } as unknown as CanvasRenderingContext2D;
   } as unknown as typeof HTMLCanvasElement.prototype.getContext);
   vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done, type) => {

@@ -5,7 +5,7 @@ from datetime import date
 from typing import TYPE_CHECKING, Optional
 
 from recommendation_system.config import MealWindow, RecommenderConfig
-from recommendation_system.schemas import GenerateRequest
+from recommendation_system.schemas import DayReason, DayWeather, GenerateRequest
 
 if TYPE_CHECKING:
     from recommendation_system.scheduling.pinned import FixedBlock
@@ -31,6 +31,18 @@ class PlanContext:
     # The trip's pinned items (events at a fixed time) by day, in time order: a day's clock plans around them
     # (day_clock.py). Empty for a trip without any, which plans exactly as before they existed.
     fixed_blocks: dict[date, list["FixedBlock"]] = field(default_factory=dict)
+    # Each stop's weather by date (forecast, typical or override), fetched before planning (api/service.py). Empty
+    # when it couldn't be: the trip then plans exactly as without weather. Never part of a place's score.
+    weather_by_stop: dict[int, dict[date, DayWeather]] = field(default_factory=dict)
+    # Dates a rainy forecast gave another date's day to (stay.py): date -> the date whose day it now has.
+    weather_swaps: dict[date, date] = field(default_factory=dict)
+    # Why each day is planned as it is (schemas/day_reasons.py), given where the planner decides: the days it traded
+    # (stay.py); what rain or sunset changed on the date (day_clock.py, from every time the date was timed: a park
+    # that can't end before dark is kept off the day while days are grouped); and what the date's last clock, the one
+    # its plan comes from, placed anyway (a must-visit in the rain).
+    day_reasons: dict[date, list[DayReason]] = field(default_factory=dict)
+    rule_reasons: dict[date, list[DayReason]] = field(default_factory=dict)
+    placement_reasons: dict[date, list[DayReason]] = field(default_factory=dict)
     # Days that start late because the traveler lands that day (scheduling/flights.py): the minute the day can be
     # planned from. A day not in it starts at config.day.wake.
     day_starts: dict[date, int] = field(default_factory=dict)
@@ -59,6 +71,9 @@ class PlanContext:
     @property
     def sleep(self) -> int:
         return self.config.day.sleep
+
+    def weather_on(self, stop_index: Optional[int], day: date) -> Optional[DayWeather]:
+        return self.weather_by_stop.get(stop_index, {}).get(day) if stop_index is not None else None
 
     def wake_on(self, day: date) -> int:
         """When `day` can be planned from: config.day.wake, or later on a day the traveler lands."""
