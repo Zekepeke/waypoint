@@ -118,7 +118,7 @@ export default function RegisterForm() {
 
     if (err instanceof ApiError) {
       // Taken (race) or invalid username: keep the Auth user and let them pick another name.
-      if (err.code === "USERNAME_TAKEN" || err.code === "INVALID_USERNAME") {
+      if (err.code === "USERNAME_TAKEN" || err.code === "INVALID_USERNAME" || err.code === "CONTENT_NOT_ALLOWED") {
         setAwaitingUsername(hasPendingUser.current);
         return setErrors({ username: err.message });
       }

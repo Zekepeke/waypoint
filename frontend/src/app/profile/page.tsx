@@ -336,7 +336,7 @@ function ProfileEditor({
       await refreshProfile();
       setUsernameSuccess("Username successfully updated!");
     } catch (err: unknown) {
-      if (err instanceof ApiError && (err.code === "USERNAME_TAKEN" || err.code === "INVALID_USERNAME")) {
+      if (err instanceof ApiError && (err.code === "USERNAME_TAKEN" || err.code === "INVALID_USERNAME" || err.code === "CONTENT_NOT_ALLOWED")) {
         setUsernameError(err.message);
       } else if (err instanceof Error) {
         setUsernameError(err.message || "Failed to update username. Please try again.");

@@ -658,6 +658,10 @@ def set_trip_public(
     updated = trips_repo.set_public(db, trip_id, is_public, is_listed)
     if updated is None:
         raise TripNotFound()
+    from app.services import trip_publishing
+
+    if trip_publishing.listing_changed(db, updated):  # its published copy follows the owner's choice
+        return trips_repo.get_trip(db, trip_id) or updated
     return updated
 
 
@@ -747,12 +751,17 @@ def list_user_trips(
     """List all trips that the caller owns or is a member of."""
     if not caller.uid or caller.uid == "guest":
         return []
-    return trips_repo.list_user_trips(db, caller.uid)
+    # A trip's published copy (what Browse Trips lists of it) is managed from the trip itself: not one of My Trips.
+    return [t for t in trips_repo.list_user_trips(db, caller.uid) if not t.published_from]
 
 
-def delete_trip(db: FirestoreClient, trip_id: str, members: Optional[list[str]] = None) -> None:
+def delete_trip(db: FirestoreClient, trip_id: str, members: Optional[list[str]] = None,
+                trip: Optional[TripOut] = None) -> None:
     """Delete a trip (the route has already checked the caller is its owner). `members`: who was on it, whose
-    suggestions are ranked from it."""
+    suggestions are ranked from it. `trip`: the trip as the route read it, to delete its published copy with it."""
+    from app.services import trip_publishing
+
+    trip_publishing.delete_published(db, trip)  # its published copy (what Browse Trips lists) goes with it
     trips_repo.delete_trip(db, trip_id)
     from app.services import suggestions
 

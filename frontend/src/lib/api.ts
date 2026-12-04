@@ -1386,6 +1386,12 @@ export interface TripResponse {
   destinationSummary: string;
   /** The owner's words about the trip, for its Browse Trips card. */
   description?: string | null;
+  /** Copied from another trip (Browse Trips' Copy to My Trips): that trip's id. */
+  copiedFrom?: string | null;
+  /** A listed trip whose planning is finished is listed as a separate published copy, the plan as it was then
+   * (backend services/trip_publishing.py): on the trip, the copy's id; on the copy, the trip it came from. */
+  publishedAs?: string | null;
+  publishedFrom?: string | null;
   /** Sent to someone who isn't on the trip: its dates are stand-ins (lib/hiddenDates.ts) and its hotels and flights
    * are a generic "Hotel" / "Flight", priced as the real ones. */
   detailsHidden?: boolean;

@@ -5,11 +5,12 @@ from typing import Annotated, Literal, Optional
 
 import re
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, StringConstraints, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, StringConstraints, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 from app.schemas.flights import sync_preferred_airlines
 from app.schemas.trips import PlaceItem
+from app.services.content_filter import allowed_username
 
 # Doc ids may not contain "/", be "." / "..", or match __.*__, so the first
 # character must be alphanumeric and only [a-z0-9_] is allowed after it.
@@ -26,6 +27,7 @@ Username = Annotated[
     str,
     BeforeValidator(_normalize_username),
     StringConstraints(pattern=USERNAME_PATTERN),
+    AfterValidator(allowed_username),  # no profanity or slurs (services/content_filter.py)
 ]
 
 

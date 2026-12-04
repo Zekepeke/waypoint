@@ -70,6 +70,12 @@ describe("ShareTripModal", () => {
     expect(onPublicUpdated).toHaveBeenCalledWith({ isPublic: true, isListed: true });
   });
 
+  it("says Browse Trips shows the plan as it was, once the listed trip's planning is finished", () => {
+    renderModal({ isOwner: true, tripIsPublic: true, tripIsListed: true, tripIsPublished: true });
+    expect(screen.getByText(
+      "Browse Trips shows your plan as it was when you finished planning, apart from your trip")).toBeInTheDocument();
+  });
+
   it("unlists a trip when it's made private", async () => {
     updateTripVisibility.mockResolvedValue({ isPublic: false, isSharedOnHomepage: false });
     renderModal({ isOwner: true, tripIsPublic: true, tripIsListed: true });

@@ -76,6 +76,15 @@ describe("RegisterForm", () => {
     expect(auth.createAccount).not.toHaveBeenCalled();
   });
 
+  it("says a username isn't allowed, before any account is made", async () => {
+    vi.mocked(isUsernameAvailable).mockRejectedValue(
+      new ApiError(422, "CONTENT_NOT_ALLOWED", "That username isn't allowed. Choose a different one.", "username"));
+    render(<RegisterForm />);
+    await fill();
+    expect(await screen.findByText("That username isn't allowed. Choose a different one.")).toBeInTheDocument();
+    expect(auth.createAccount).not.toHaveBeenCalled();
+  });
+
   it("shows an email error when the email is already in use", async () => {
     vi.mocked(isUsernameAvailable).mockResolvedValue(true);
     auth.createAccount.mockRejectedValueOnce(new FirebaseError("auth/email-already-in-use", "in use"));

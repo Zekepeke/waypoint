@@ -194,7 +194,8 @@ def browse_page(db: FirestoreClient, section: Section, filters: Filters, cursor:
         for trip, listed in zip(batch, _listed(batch)):
             scanned += 1
             after = trip.updated_at
-            if matches(listed, section, filters):
+            # Published as a separate copy (services/trip_publishing.py): the copy is listed in its place.
+            if not trip.published_as and matches(listed, section, filters):
                 found.append(listed)
                 if len(found) == limit:
                     return Page(found, after.isoformat())
@@ -446,7 +447,7 @@ def _read_listing(db: FirestoreClient) -> list[Listed]:
     except Exception as exc:  # the trips themselves, then
         logger.warning("Couldn't read the browse index: %r", exc)
     if entries is None:
-        trips = trips_repo.list_browse_trips_after(db, None, SUGGEST_SCAN)
+        trips = [t for t in trips_repo.list_browse_trips_after(db, None, SUGGEST_SCAN) if not t.published_as]
         return [Listed(out, t.preferences.budget) for t, out in zip(trips, _listed(trips))]
     from app.services.trips import listed_budget_band
 

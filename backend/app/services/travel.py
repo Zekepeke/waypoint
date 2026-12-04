@@ -99,6 +99,9 @@ def start_trip(db: FirestoreClient, trip: TripOut, caller: UserOut, expected_ver
         return started_fields(caller.uid, _now())
 
     versions.mutate_trip(db, trip.id, expected_version, caller.uid, apply, label="Started the trip")
+    from app.services import trip_publishing
+
+    trip_publishing.publish_quietly(db, trip.id)  # listed? Browse Trips keeps the plan as planned, apart from it
     return _reload(db, trip.id)
 
 

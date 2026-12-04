@@ -1166,6 +1166,10 @@ def set_trip_finished(
             trip_stats.compute_and_save_trip_benchmark(db, updated)
         except Exception as exc:
             logger.warning("Could not compute and save initial wrappedBenchmark for finished trip %s: %s", trip.id, exc)
+        from app.services import trip_publishing
+
+        trip_publishing.publish_quietly(db, trip.id)  # listed? Browse Trips keeps the plan as planned, apart from it
+        updated = trips_repo.get_trip(db, trip.id) or updated
     return updated
 
 
@@ -1862,7 +1866,7 @@ def delete_trip(
     db: FirestoreClient = Depends(get_db),
 ) -> Response:
     """Delete a trip by ID. Owners only."""
-    trips_service.delete_trip(db, trip.id, members=list(trip.trip_members))
+    trips_service.delete_trip(db, trip.id, members=list(trip.trip_members), trip=trip)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
