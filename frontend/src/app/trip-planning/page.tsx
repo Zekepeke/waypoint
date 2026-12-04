@@ -6135,6 +6135,7 @@ function TripPlanningContent({
         isOwner={myRole === "owner"}
         tripIsPublic={Boolean(loadedTrip?.isPublic)}
         tripIsListed={Boolean(loadedTrip?.isSharedOnHomepage)}
+        tripIsPublished={Boolean(loadedTrip?.publishedAs)}
         linkOnly={viewOnly}
         tripDescription={loadedTrip?.description ?? null}
         onDescriptionUpdated={(description) => {

@@ -55,7 +55,9 @@ def _chunk(db: FirestoreClient, trip_id: str):  # type: ignore[no-untyped-def]
 
 
 def is_listed(trip: TripOut) -> bool:
-    return bool(trip.is_public and trip.is_shared_on_homepage)
+    """Listed in Browse Trips: public and listed, unless it's published as a separate copy (that copy is listed in
+    its place: services/trip_publishing.py)."""
+    return bool(trip.is_public and trip.is_shared_on_homepage and not trip.published_as)
 
 
 def trip_cost(budget: Optional[dict[str, Any]]) -> Optional[float]:

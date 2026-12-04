@@ -3,12 +3,18 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, computed_field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, computed_field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 from app.schemas.flights import FlightRouteResponse, SideTripFlights, sync_preferred_airlines
 from app.schemas.hotels import HotelSearchResponse, StayHotels
 from app.services import must_visit_rules as rules
+from app.services.content_filter import allowed_trip_name
+
+# A trip's name as a traveler gives it (creating, editing or renaming the trip): others see it on invites, Browse
+# Trips and copies, so no profanity or slurs (services/content_filter.py).
+TripName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100),
+                     AfterValidator(allowed_trip_name)]
 from recommendation_system.config import get_recommender_config
 from recommendation_system.schemas.request import check_off_path
 from app.schemas.pinned_items import PinnedItem
@@ -172,7 +178,7 @@ class MustVisitUpdate(_CamelModel):
 class NameUpdate(_CamelModel):
     """Body of PUT /trips/{tripId}/name: the trip's new name (same rules as when it was created)."""
 
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    name: TripName
 
 
 class StopsUpdate(_CamelModel):
@@ -430,7 +436,7 @@ def check_budget(budget: float, start_date: date, end_date: date) -> None:
 
 
 class TripCreate(_CamelModel):
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    name: TripName
     trip_type: TripType
     start_date: date
     end_date: date
@@ -651,6 +657,12 @@ class TripOut(_CamelModel):
     destination_summary: str
     # The owner's words about the trip, shown on its Browse Trips card (PUT /trips/{tripId}/description).
     description: Optional[str] = None
+    # A copy made from another trip (POST /trips/{id}/copy): the trip it was copied from.
+    copied_from: Optional[str] = None
+    # A listed trip whose planning is finished is listed as a separate published copy (services/trip_publishing.py):
+    # on the trip, that copy's id; on the copy, the trip it was published from.
+    published_as: Optional[str] = None
+    published_from: Optional[str] = None
 
     stops: list[PlaceItem] = Field(default_factory=list)
     primary_destination: Optional[str] = None

@@ -48,7 +48,7 @@ export default function CompleteProfilePage() {
       await refreshProfile();
       router.replace(postAuthDestination());
     } catch (err) {
-      if (err instanceof ApiError && (err.code === "USERNAME_TAKEN" || err.code === "INVALID_USERNAME")) {
+      if (err instanceof ApiError && (err.code === "USERNAME_TAKEN" || err.code === "INVALID_USERNAME" || err.code === "CONTENT_NOT_ALLOWED")) {
         setFieldError(err.message);
       } else if (err instanceof ApiError && err.code === "USER_ALREADY_EXISTS") {
         // Another tab finished first: the profile exists, so just move on.

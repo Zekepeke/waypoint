@@ -560,6 +560,11 @@ def _validation_error_handler(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, RequestValidationError)
     errors = exc.errors()
     if errors:
+        # A name that isn't allowed (services/content_filter.py): said as it is, on the field to change.
+        for err in errors:
+            if err.get("type") == "content_not_allowed":
+                loc_parts = [str(x) for x in err.get("loc", ()) if x not in ("body", "path", "query", "__root__")]
+                return _respond(422, "CONTENT_NOT_ALLOWED", str(err.get("msg")), ".".join(loc_parts) or None)
         for err in errors:
             loc = err.get("loc", ())
             if "username" in loc:

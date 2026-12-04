@@ -146,7 +146,7 @@ LIST_FIELDS = (
     "additionalStops", "startingCity", "startingCityPlaceId", "endingCity", "stops", "preferences", "tripMembers",
     "memberIds", "memberUids", "createdAt", "updatedAt", "version", "updatedBy", "imageUrl", "imageCredit",
     "imageCreditUrl", "derivedStyles", "mapPoints", "ratingSum", "ratingCount", "dailyCostUsd", "costUsd",
-    "finishedAt", "endedAt",
+    "finishedAt", "endedAt", "publishedAs",
 )
 
 
@@ -358,7 +358,8 @@ def list_browse_trips(db: FirestoreClient, limit: int) -> list[TripOut]:
         .limit(limit)
         .select(LIST_FIELDS)
     )
-    return [TripOut.model_validate({**(snap.to_dict() or {}), "id": snap.id}) for snap in query.stream()]
+    trips = [TripOut.model_validate({**(snap.to_dict() or {}), "id": snap.id}) for snap in query.stream()]
+    return [t for t in trips if not t.published_as]  # published as a copy: the copy is listed in its place
 
 
 def list_browse_trips_after(db: FirestoreClient, after: Optional[datetime], limit: int) -> list[TripOut]:

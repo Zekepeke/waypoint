@@ -32,6 +32,8 @@ interface ShareTripModalProps {
   tripIsPublic?: boolean;
   /** Whether the trip is listed in Browse Trips (isSharedOnHomepage); only a public trip can be. */
   tripIsListed?: boolean;
+  /** Listed as a separate published copy (its planning finished): Browse Trips shows the plan as it was then. */
+  tripIsPublished?: boolean;
   onPublicUpdated?: (visibility: Visibility) => void;
   /** What the trip is about, shown on its Browse Trips card. Only the owner can write it. */
   tripDescription?: string | null;
@@ -62,6 +64,7 @@ export default function ShareTripModal({
   tripDescription = null,
   onDescriptionUpdated,
   linkOnly = false,
+  tripIsPublished = false,
 }: ShareTripModalProps) {
   const [copied, setCopied] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<ShareTab>("share");
@@ -333,7 +336,9 @@ export default function ShareTripModal({
                       : !isPublic
                         ? "Make the trip public first"
                         : isListed
-                          ? "Anyone browsing Waypoint can find this trip"
+                          ? tripIsPublished
+                            ? "Browse Trips shows your plan as it was when you finished planning, apart from your trip"
+                            : "Anyone browsing Waypoint can find this trip"
                           : "Only people you send the link to can find it"}
                   </p>
                 </div>
