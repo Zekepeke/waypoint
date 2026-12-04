@@ -289,12 +289,12 @@ _override_files: dict[str, tuple[float, dict[date, dict[str, Any]]]] = {}  # pat
 _warned_production = False
 
 
-def dev_overrides_path(path: str) -> Optional[str]:
-    """The overrides file to use: none in production (VERCEL_ENV=production), where setting one is logged once."""
+def dev_overrides_path(path: str, *, production: bool) -> Optional[str]:
+    """The overrides file to use: none in production (APP_ENV=production), where setting one is logged once."""
     global _warned_production
     if not path:
         return None
-    if os.environ.get("VERCEL_ENV") == "production":
+    if production:
         if not _warned_production:
             logger.error("DEV_WEATHER_OVERRIDES is set in production: ignored, real weather is used")
             _warned_production = True

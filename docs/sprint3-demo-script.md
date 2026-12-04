@@ -18,7 +18,7 @@ GROQ_API_KEY=<the team key>
 ```
 
 `TICKETMASTER_API_KEY` must be empty, or the fixture is ignored.
-Do not set `VERCEL_ENV=production` locally: both the events fixture and the weather overrides are refused in production.
+Do not set `APP_ENV=production` locally: both the events fixture and the weather overrides are refused in production.
 
 ### Weather override file (Story 11)
 

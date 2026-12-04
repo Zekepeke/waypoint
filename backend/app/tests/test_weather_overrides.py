@@ -43,24 +43,23 @@ def _write(path: Path, overrides: dict[str, dict[str, object]]) -> str:
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("VERCEL_ENV", raising=False)
+    monkeypatch.delenv("APP_ENV", raising=False)
     monkeypatch.setattr(weather_module, "_warned_production", False)
     weather_module._override_files.clear()
 
 
-def test_ignored_in_production_and_logged_once(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
-                                              tmp_path: Path) -> None:
+def test_ignored_in_production_and_logged_once(caplog: pytest.LogCaptureFixture, tmp_path: Path) -> None:
     path = _write(tmp_path / ".dev-weather.json", {"2026-11-03": {"precipitationChance": 90}})
-    assert dev_overrides_path(path) == path
-    monkeypatch.setenv("VERCEL_ENV", "production")
+    assert dev_overrides_path(path, production=False) == path
     with caplog.at_level(logging.ERROR):
-        assert dev_overrides_path(path) is None
-        assert dev_overrides_path(path) is None
-        service = get_weather_service(Settings(dev_weather_overrides=path), db=None)  # type: ignore[arg-type]
+        assert dev_overrides_path(path, production=True) is None
+        assert dev_overrides_path(path, production=True) is None
+        service = get_weather_service(Settings(dev_weather_overrides=path, app_env="production"),
+                                      db=None)  # type: ignore[arg-type]
     assert service._overrides_path is None
     assert [r.message for r in caplog.records].count(
         "DEV_WEATHER_OVERRIDES is set in production: ignored, real weather is used") == 1
-    assert dev_overrides_path("") is None
+    assert dev_overrides_path("", production=False) is None
 
 
 @pytest.mark.anyio
@@ -138,11 +137,11 @@ def test_an_override_changes_the_planned_day(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
-async def test_in_production_the_file_never_reaches_a_plan(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+async def test_in_production_the_file_never_reaches_a_plan(tmp_path: Path) -> None:
     """The service the app builds in production has no overrides, so a day keeps its real weather."""
     path = _write(tmp_path / ".dev-weather.json", {"2026-11-03": {"precipitationChance": 90, "sunset": "16:45"}})
-    monkeypatch.setenv("VERCEL_ENV", "production")
-    service = get_weather_service(Settings(dev_weather_overrides=path), db=None)  # type: ignore[arg-type]
+    settings = Settings(dev_weather_overrides=path, app_env="production")
+    service = get_weather_service(settings, db=None)  # type: ignore[arg-type]
     service._client = _archive_only()
     day = Day(date=date(2026, 11, 3), day_index=0, kind="explore", stop_index=0, stop_name="Barcelona")
     await service.enrich_days([day], stops=[BARCELONA], today=TODAY)

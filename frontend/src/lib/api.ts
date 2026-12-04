@@ -1,7 +1,7 @@
 import { auth } from "@/lib/firebase";
 import type { AssistantDayDiff, AssistantFieldDiff } from "@/lib/assistant";
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
+import { API_BASE_URL } from "@/lib/apiBaseUrl";
 
 export type AuthProvider = "password" | "google.com";
 

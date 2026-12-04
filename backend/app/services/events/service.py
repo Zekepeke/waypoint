@@ -8,7 +8,7 @@ CACHE_HOURS, so members opening the same day don't each spend a request. Without
 the list is empty with a reason and the page says events aren't available: it never breaks the trip page.
 
 Development: with no key and EVENTS_FIXTURE=1 the events come from fixtures/ticketmaster_sample.json, moved to the
-day and place being viewed, through the same normalizer, and never cached. Refused when VERCEL_ENV is production."""
+day and place being viewed, through the same normalizer, and never cached. Refused when APP_ENV is production."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ import copy
 import json
 import logging
 import math
-import os
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -43,7 +42,7 @@ def fixture_enabled(settings: Settings) -> bool:
     """Fixture events: only asked for, only without a real key, and never in production."""
     if not settings.events_fixture or settings.ticketmaster_api_key:
         return False
-    if os.environ.get("VERCEL_ENV") == "production":
+    if settings.is_production:
         logger.error("EVENTS_FIXTURE is set in production: ignored, events are unavailable instead")
         return False
     return True

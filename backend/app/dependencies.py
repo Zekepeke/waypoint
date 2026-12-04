@@ -188,7 +188,8 @@ def get_weather_service(
 ) -> "WeatherService":
     from app.services.weather import WeatherService, dev_overrides_path
     return WeatherService(enabled=settings.enable_weather, db=db,  # db: the typical days' cache
-                          overrides_path=dev_overrides_path(settings.dev_weather_overrides))
+                          overrides_path=dev_overrides_path(settings.dev_weather_overrides,
+                                                            production=settings.is_production))
 
 
 

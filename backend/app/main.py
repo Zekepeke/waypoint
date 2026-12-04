@@ -23,7 +23,10 @@ from trip_assistant.api.dependencies import close_llm_client
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_app()
-    if get_settings().events_fixture:
+    settings = get_settings()
+    if settings.events_fixture and settings.is_production:
+        logging.getLogger(__name__).error("EVENTS_FIXTURE is set but APP_ENV is production: ignored.")
+    elif settings.events_fixture:
         logging.getLogger(__name__).warning(
             "EVENTS_FIXTURE is on: events come from backend/fixtures/ticketmaster_sample.json when there's no "
             "TICKETMASTER_API_KEY. Development only; never set it in production.")
@@ -40,7 +43,7 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[get_settings().frontend_origin],
+    allow_origins=get_settings().cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -68,10 +71,16 @@ app.include_router(assistant_changes.router)
 app.include_router(assistant_attachments.router)
 
 
+# Seconds /health waits for Firestore: an unreachable database or a bad credential reports "error" quickly
+# instead of hanging in the client's default retries.
+HEALTH_FIRESTORE_TIMEOUT_S = 5.0
+
+
 @app.get("/health")
 def health(db: FirestoreClient = Depends(get_db)):
+    """Liveness plus whether Firestore answers (one read of an empty collection; no paid API is called)."""
     try:
-        next(db.collection("_health").limit(1).stream(), None)
+        next(db.collection("_health").limit(1).stream(retry=None, timeout=HEALTH_FIRESTORE_TIMEOUT_S), None)
         firestore_status = "ok"
     except Exception:
         firestore_status = "error"

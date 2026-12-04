@@ -1,7 +1,8 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
-from pydantic import AliasChoices, Field, ValidationError
+from pydantic import AliasChoices, Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # app/config.py -> app -> backend -> repo root
@@ -10,19 +11,30 @@ ENV_FILE = REPO_ROOT / ".env"
 
 _ENV_VAR_NAMES = {
     "google_application_credentials": "GOOGLE_APPLICATION_CREDENTIALS",
+    "firebase_service_account_json": "FIREBASE_SERVICE_ACCOUNT_JSON",
     "firebase_project_id": "FIREBASE_PROJECT_ID",
+    "app_env": "APP_ENV",
 }
 
 
 class Settings(BaseSettings):
-    """Backend settings loaded from the repo-root .env file.
+    """Backend settings from environment variables, then the repo-root .env file.
 
     Field names are matched case-insensitively against env vars of the
     same name (e.g. google_application_credentials <-> GOOGLE_APPLICATION_CREDENTIALS).
     """
 
-    google_application_credentials: str
-    firebase_project_id: str
+    # Firebase Admin credentials, one of the two: the service account JSON itself (deployed backends, where there's
+    # no key file) or a path to its file (local development). get_settings() refuses to start with neither.
+    firebase_service_account_json: SecretStr = SecretStr("")
+    google_application_credentials: str = ""
+    # Defaults to the service account's own project_id.
+    firebase_project_id: str = ""
+    # "production" turns off the development-only settings (events_fixture, dev_weather_overrides) even when set.
+    app_env: Literal["development", "production"] = "development"
+    # CORS: the sites allowed to call the API from a browser, comma separated. FRONTEND_ORIGIN (one origin) is the
+    # older name, read only when this is empty.
+    frontend_origins: str = ""
     frontend_origin: str = "http://localhost:3000"
     # Open data sources (no Google Maps Platform): Geoapify is OpenStreetMap places/geocoding/routing,
     # Mapbox is driving directions. Weather (Open-Meteo) and Wikipedia/Wikidata need no key.
@@ -71,12 +83,12 @@ class Settings(BaseSettings):
     game_requests_per_minute: int = 60
     # Events near a trip day (Story 10): Ticketmaster Discovery. Without a key the events list is empty ("not
     # available"), unless events_fixture serves backend/fixtures/ticketmaster_sample.json instead (development only:
-    # refused when VERCEL_ENV is production).
+    # refused when APP_ENV is production).
     ticketmaster_api_key: str = ""
     events_fixture: bool = False
     # Development only (tests and demos): a JSON file of weather by date ("2026-12-05": {"precipitationChance": 90,
     # "rainyHours": [12, 13], "sunset": "16:45"}) laid over the real weather as source "override", which the planner
-    # treats like a forecast (app/services/weather.py). Ignored when VERCEL_ENV is production.
+    # treats like a forecast (app/services/weather.py). Ignored when APP_ENV is production.
     dev_weather_overrides: str = ""
 
     model_config = SettingsConfigDict(
@@ -84,6 +96,16 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env == "production"
+
+    @property
+    def cors_origins(self) -> list[str]:
+        """FRONTEND_ORIGINS split on commas (a browser's Origin never ends in a slash), else FRONTEND_ORIGIN."""
+        listed = self.frontend_origins or self.frontend_origin
+        return [o.strip().rstrip("/") for o in listed.split(",") if o.strip()]
 
     @property
     def credentials_path(self) -> Path:
@@ -99,7 +121,7 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     try:
-        return Settings()
+        settings = Settings()
     except ValidationError as exc:
         missing = sorted(
             {
@@ -120,3 +142,11 @@ def get_settings() -> Settings:
             f"Missing required environment variable(s): {names}. "
             f"Set them in {ENV_FILE} (see .env.example) before starting the backend."
         ) from exc
+    has_json = bool(settings.firebase_service_account_json.get_secret_value().strip())
+    if not has_json and not settings.google_application_credentials:
+        raise RuntimeError(
+            "Missing Firebase credentials: set FIREBASE_SERVICE_ACCOUNT_JSON (the service account JSON itself, for "
+            "deployed backends) or GOOGLE_APPLICATION_CREDENTIALS (a path to its file, for local development). "
+            f"See .env.example and DEPLOY.md; locally they go in {ENV_FILE}."
+        )
+    return settings

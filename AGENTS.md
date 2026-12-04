@@ -61,7 +61,8 @@ source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
-`GET /health` should return `{"status": "ok"}` once it's running. The backend expects `FRONTEND_ORIGIN` (CORS) and the `FIREBASE_*` variables from `.env`.
+`GET /health` should return `{"status": "ok"}` once it's running. The backend expects `FRONTEND_ORIGINS` (CORS, comma separated) and Firebase credentials (`GOOGLE_APPLICATION_CREDENTIALS` locally, `FIREBASE_SERVICE_ACCOUNT_JSON` when deployed) from `.env`.
+Deployment (Vercel frontend, Modal backend) is in `DEPLOY.md`.
 
 ## Coding conventions
 

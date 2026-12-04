@@ -178,10 +178,9 @@ def test_a_ticketmaster_error_is_an_empty_list_with_a_reason_not_an_error(collab
     assert not cached_doc(collab, service.day_location(collab.db, collab.trip_id, DAY)).exists
 
 
-def test_fixture_mode_serves_the_sample_on_the_day_and_never_caches_it(collab, monkeypatch):
-    monkeypatch.delenv("VERCEL_ENV", raising=False)
+def test_fixture_mode_serves_the_sample_on_the_day_and_never_caches_it(collab):
     fake = FakeTicketmaster()
-    use(fake, ticketmaster_api_key="", events_fixture=True)
+    use(fake, ticketmaster_api_key="", events_fixture=True, app_env="development")
     res = collab.as_(collab.editor).get(events_url(collab))
     body = res.json()
     assert body["source"] == "fixture" and len(body["events"]) == 6
@@ -189,7 +188,7 @@ def test_fixture_mode_serves_the_sample_on_the_day_and_never_caches_it(collab, m
     assert fake.requests == []
     assert not cached_doc(collab, service.day_location(collab.db, collab.trip_id, DAY)).exists
 
-    monkeypatch.setenv("VERCEL_ENV", "production")  # never in production, even when asked
+    use(fake, ticketmaster_api_key="", events_fixture=True, app_env="production")  # never in production, even asked
     res = collab.as_(collab.editor).get(events_url(collab))
     assert (res.json()["available"], res.json()["reason"]) == (False, "not_configured")
 
