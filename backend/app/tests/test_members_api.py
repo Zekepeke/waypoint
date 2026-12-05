@@ -370,7 +370,10 @@ def test_once_the_trip_has_ended_its_members_stay_but_anyone_can_leave(world):
     removed = world.as_(owner).delete(f"/trips/{trip}/members/{editor}")
     assert (removed.status_code, error_code(removed)) == (409, "TRIP_ENDED")
     assert editor in world.raw(trip)["memberIds"]
-    invited = world.as_(owner).post(f"/trips/{trip}/invites", json={"uid": world.user("ivy")})
+    # The ended-trip check (app/services/trip_ended.py) runs for signed-in requests, which carry the header (the
+    # sign-in itself is overridden here).
+    invited = world.as_(owner).post(f"/trips/{trip}/invites", json={"uid": world.user("ivy")},
+                                    headers={"Authorization": "Bearer test"})
     assert (invited.status_code, error_code(invited)) == (409, "TRIP_ENDED")
 
     left = world.as_(other).delete(f"/trips/{trip}/members/{other}")

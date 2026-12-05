@@ -13,6 +13,15 @@ const response = { hasHotels: true, hotel: inn, options: [inn, harbor], nights: 
                    checkOutDate: "2026-12-06", budgetOptions: [], recommendedOptions: [inn], luxuryOptions: [harbor] } as unknown as HotelSearchResponse;
 
 describe("a day's hotel in the itinerary", () => {
+  it("prompts whoever plans the trip to find a hotel, and nobody who can only look at it", () => {
+    const { rerender, container } = render(<DayAccommodationBar dayNumber={1} totalDays={3} />);
+    expect(screen.getByRole("button", { name: /Add hotel for Night 1/ })).toBeInTheDocument();
+    rerender(<DayAccommodationBar dayNumber={1} totalDays={3} readOnly />);
+    expect(container).toBeEmptyDOMElement();
+    rerender(<DayAccommodationBar dayNumber={1} totalDays={3} hotelResponse={response} readOnly />);
+    expect(screen.getByRole("button", { name: /Downtown Inn/ })).toBeInTheDocument();  // the hotel it has still shows
+  });
+
   it("shows as a row with its night and price, and opens the hotel card", () => {
     render(<DayAccommodationBar dayNumber={1} totalDays={3} hotelResponse={response} />);
     const row = screen.getByRole("button", { name: /Downtown Inn/ });

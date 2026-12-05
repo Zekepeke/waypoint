@@ -11,6 +11,7 @@ from typing import Any, Callable, Coroutine, Optional, Union
 import httpx
 
 from app.schemas.flights import FlightRouteResponse, FlightRouteResult
+from recommendation_system.places.geoapify_usage import credits_for, usage as geoapify_usage
 from app.services.flights.airports import (
     _DEFAULT_AIRPORT_DETAILS,
     _DEFAULT_CITY_IATA,
@@ -252,6 +253,7 @@ async def get_city_coordinates(
                 )
                 if resp.status_code == 200:
                     data = resp.json()
+                    geoapify_usage.record(credits_for("/v1/geocode/search", data))
                     features = data.get("features") or []
                     if features:
                         props = features[0].get("properties") or {}
@@ -354,6 +356,7 @@ async def find_nearby_airport_cities(
                 )
                 if resp.status_code == 200:
                     data = resp.json()
+                    geoapify_usage.record(credits_for("/v2/places", data))
                     for feature in data.get("features") or []:
                         props = feature.get("properties") or {}
                         f_lat = props.get("lat")

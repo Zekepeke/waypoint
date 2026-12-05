@@ -23,6 +23,9 @@ export const routes = {
   /** A trip as Browse Trips and the homepage show it: a showcase to look through and copy (app/trip-preview). Open to
    * anyone for a public trip. A share link opens the planner's read-only view instead (/trip-planning?id=...). */
   tripPreview: (id: string) => `/trip-preview?id=${encodeURIComponent(id)}`,
+  /** The landing page's example trip ("See an example trip"): a public plan anyone can open read-only, signed in or
+   * not. Seeded by scripts/seed_demo_trip.py (backend/app/premade/demo.py: DEMO_TRIP_ID). */
+  exampleTrip: "/trip-planning?id=example-trip",
 } as const;
 
 /** Returns `next` only if it is a same-origin relative path ("/x", never "//host" or "/\host"). */

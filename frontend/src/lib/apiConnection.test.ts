@@ -31,10 +31,21 @@ describe("connection errors", () => {
     await expect(getTrip("t1")).rejects.toBeInstanceOf(ApiError);
   });
 
-  it("says the same when a service behind the backend timed out or is over its limits", async () => {
-    for (const code of ["PLACES_UNAVAILABLE", "SERVICE_UNAVAILABLE", "RATE_LIMITED"]) {
+  it("says the same when a service behind the backend timed out or is down", async () => {
+    for (const code of ["PLACES_UNAVAILABLE", "SERVICE_UNAVAILABLE"]) {
       fetchMock.mockImplementationOnce(() => respond({ error: { code, message: "We couldn't reach the places service." } }, 503));
       await expect(getTrip("t1")).rejects.toMatchObject({ message: API_CONNECTION_MESSAGE });
+    }
+  });
+
+  it("keeps the backend's words for a rate limit and for capacity: they say when, or what to try instead", async () => {
+    const said = [
+      ["RATE_LIMITED", 429, "You've planned a lot of trips in the last hour. You can plan another in about 12 minutes."],
+      ["AT_CAPACITY", 503, "We're at capacity for new cities today. Try one of these: Chicago, Rome."],
+    ] as const;
+    for (const [code, status, message] of said) {
+      fetchMock.mockImplementationOnce(() => respond({ error: { code, message } }, status));
+      await expect(getTrip("t1")).rejects.toMatchObject({ code, message });
     }
   });
 

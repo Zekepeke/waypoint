@@ -94,8 +94,13 @@ class LLMToolCallRejected(LLMUnavailable):
     """The provider refused a tool call the model wrote (it didn't match the tool's schema). Worth asking again."""
 
 
+# What a traveler is told whenever the model is rate limited (the chat, booking import, receipts, shared files): the
+# free tier's limit is shared by everyone using Waypoint, so it is busy, not broken.
+BUSY_MESSAGE = "Lots of people are planning right now, try again in a minute."
+
+
 class LLMBusy(LLMError):
-    """Rate limited by the provider (on both models)."""
+    """Rate limited by the provider (on both models). Tell the traveler BUSY_MESSAGE."""
 
     def __init__(self, retry_after_s: Optional[float] = None) -> None:
         super().__init__("rate limited")

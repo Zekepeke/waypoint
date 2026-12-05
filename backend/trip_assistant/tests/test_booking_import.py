@@ -18,7 +18,7 @@ from app.services import booking_import as service
 from app.services.booking_import import _bookings, locate, match
 from recommendation_system.schemas.common import LatLngOut
 from recommendation_system.schemas.must_visit import MustVisitOption
-from trip_assistant.llm.types import LLMBusy
+from trip_assistant.llm.types import BUSY_MESSAGE, LLMBusy, LLMUnavailable
 from trip_assistant.tests import trip_fixtures as fx
 from trip_assistant.tests.helpers import EDITOR, OUTSIDER, TRIP_ID, VIEWER, Harness
 from trip_assistant.tests.test_attachments import make_pdf, make_png
@@ -235,19 +235,18 @@ def test_text_is_read_on_the_fallback_model_when_the_extract_model_is_limited(
     assert second.max_tokens == service.FALLBACK_MAX_TOKENS and second.text == first.text
 
 
-def test_a_screenshot_waits_for_the_extract_model_and_says_how_long(harness: Harness, searches: list[str]) -> None:
+def test_a_screenshot_waits_for_the_extract_model_and_says_its_busy(harness: Harness, searches: list[str]) -> None:
     harness.reader.answers = [LLMBusy(17.3)]
     response = harness.client.post(URL, files={"file": ("shot.png", make_png(), "image/png")})
     assert response.status_code == 503
-    assert response.json()["error"]["message"] == (
-        "Too many confirmations were read in the last minute. Try again in about 15 seconds.")
+    assert response.json()["error"]["message"] == BUSY_MESSAGE
     assert len(harness.reader.calls) == 1  # no other model reads images
 
 
-@pytest.mark.parametrize(("wait", "says"), [(None, service.BUSY), (2, "about 5 seconds"), (58, "a minute"),
-                                            (90, "a minute")])
-def test_the_wait_is_rounded_for_people(wait: object, says: str) -> None:
-    assert says in service._busy(LLMBusy(wait))  # type: ignore[arg-type]
+@pytest.mark.parametrize("wait", [None, 2, 58, 90])
+def test_a_rate_limit_always_reads_as_busy(wait: object) -> None:
+    assert service._busy(LLMBusy(wait)) == BUSY_MESSAGE  # type: ignore[arg-type]
+    assert service._busy(LLMUnavailable("down")) == service.UNAVAILABLE
 
 
 def test_empty_text_is_refused(harness: Harness, searches: list[str]) -> None:

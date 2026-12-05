@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { LegFlightCard } from "@/components/planning/TripFlights";
+import { LegFlightCard, MainFlightCard } from "@/components/planning/TripFlights";
 import type { SideTripLeg } from "@/lib/api";
 import type { FlightLegView } from "@/lib/flightLegs";
 import { flight } from "@/test/acceptance/fixtures";
@@ -41,5 +41,28 @@ describe("a flight between the days of the itinerary", () => {
     render(<LegFlightCard leg={leg("Los Angeles", "Chicago", "back")} onPick={vi.fn()} homeFlight={iberia} />);
     await userEvent.click(screen.getByRole("button", { name: "Open Flight Los Angeles → Chicago" }));
     expect(screen.getByText(/round-trip/)).toHaveTextContent("back from LAX to ORD");
+  });
+});
+
+describe("the flight there, to someone who can only look at the trip", () => {
+  it("isn't shown when the trip has no flight: there's nothing to look at, and no flight to search for", () => {
+    const { container } = render(
+      <MainFlightCard tripType="destination" startCityName="Chicago" destinationCityName="Rome" startDate="2027-05-14" />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("offers a search to whoever can pick the flight", async () => {
+    render(<MainFlightCard tripType="destination" startCityName="Chicago" destinationCityName="Rome"
+                           startDate="2027-05-14" onFlightSelect={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Open flight details" }));
+    expect(screen.getByRole("button", { name: "Search flight options" })).toBeInTheDocument();
+  });
+
+  it("shows the flight the trip has, without a way to change it", async () => {
+    render(<MainFlightCard tripType="destination" startDate="2027-05-14" selectedFlight={flight("Iberia", 120)} />);
+    await userEvent.click(screen.getByRole("button", { name: "Open flight details" }));
+    expect(screen.getAllByText(/Iberia/).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: /Search flight options|Swap Flight/ })).not.toBeInTheDocument();
   });
 });

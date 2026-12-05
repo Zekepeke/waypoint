@@ -40,6 +40,10 @@ class Settings(BaseSettings):
     # Mapbox is driving directions. Weather (Open-Meteo) and Wikipedia/Wikidata need no key.
     geoapify_api_key: str = Field(default="", validation_alias=AliasChoices("GEOAPIF_API_KEY", "GEOAPIFY_API_KEY"))
     mapbox_api_key: str = ""
+    # Geoapify credits a day (the free plan has 3,000) past which generation only plans cities whose searches are
+    # stored already (recommendation_system/api/capacity.py) and autocomplete stops asking Geoapify. Counted in
+    # Firestore (geoapifyUsage/{UTC day}). 0 turns the check off.
+    geoapify_daily_budget: int = Field(default=2500, ge=0)
     unsplash_access_key: str = Field(default="", validation_alias=AliasChoices("UNSPLASH_ACCESS_KEY", "UNSPLASH_KEY"))
     pexels_api_key: str = Field(default="", validation_alias=AliasChoices("PEXELS_API_KEY", "PEXELS_KEY"))
     # Duffel API (Flights and Stays/Accommodations). Optional; distance formulas & fallback used when omitted.
@@ -64,6 +68,8 @@ class Settings(BaseSettings):
     # Place photos for plan cards (free sources, but a plan shows dozens of cards at once).
     photo_requests_per_minute: int = 300
     generations_per_hour: int = 30
+    # Rebuilding one day of a plan (preview and apply each count): no paid API, but the planner's CPU.
+    day_regenerations_per_minute: int = 10
     # Live location updates from a member sharing their position (the browser sends one every ~15 s).
     location_updates_per_minute: int = 20
     # Reads of the trip's shared locations (an open planner polls every ~10 s).
@@ -81,9 +87,9 @@ class Settings(BaseSettings):
     chat_uploads_per_minute: int = 6
     # The photo guessing game: rounds, their photos and guesses together (a round is about three calls).
     game_requests_per_minute: int = 60
-    # Events near a trip day (Story 10): Ticketmaster Discovery. Without a key the events list is empty ("not
-    # available"), unless events_fixture serves backend/fixtures/ticketmaster_sample.json instead (development only:
-    # refused when APP_ENV is production).
+    # Events near a trip day (Story 10): Ticketmaster Discovery. Without a key, production shows the sample events in
+    # backend/fixtures/ticketmaster_sample.json, labeled "Sample events"; development shows none ("not available"),
+    # unless events_fixture serves the same file as if it were live (development only: ignored in production).
     ticketmaster_api_key: str = ""
     events_fixture: bool = False
     # Development only (tests and demos): a JSON file of weather by date ("2026-12-05": {"precipitationChance": 90,

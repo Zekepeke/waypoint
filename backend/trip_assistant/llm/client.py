@@ -115,7 +115,7 @@ class GroqLLMClient:
         fallback_model: Optional[str] = None,
         *,
         timeout_s: float = 20.0,
-        max_retries: int = 2,
+        max_retries: int = 1,
         reasoning_effort: Optional[ReasoningEffort] = "low",
         temperature: float = 0.3,
         http_client: Optional[httpx.AsyncClient] = None,
@@ -124,10 +124,10 @@ class GroqLLMClient:
         self.fallback_model = fallback_model if fallback_model and fallback_model != model else None
         self.reasoning_effort = reasoning_effort
         self.temperature = temperature
-        # The SDK retries connection errors, 408/409/429 and 5xx itself, with backoff.
+        # At most one retry per answer, never a loop: with no fallback model the SDK retries a connection error,
+        # 408/409/429 or 5xx once (max_retries), with backoff. With one, every call is a single attempt and the retry
+        # is _open's: the fallback model on a 429, the primary again on a connection or server error.
         self._client = AsyncGroq(api_key=api_key, timeout=timeout_s, max_retries=max_retries, http_client=http_client)
-        # The first try on the primary model doesn't retry by itself: on a 429 the SDK would wait out the limit
-        # (seconds to a minute) before trying the same model again, when the fallback model can answer right away.
         self._first_try = self._client.with_options(max_retries=0)
 
     async def aclose(self) -> None:
@@ -210,9 +210,10 @@ class GroqLLMClient:
             return await self._create(self.model, messages, tools, max_tokens, tool_choice, first_try=True), self.model
         except groq.RateLimitError:
             logger.info("Groq rate limited %s; answering on %s", self.model, self.fallback_model)
-            return await self._create(self.fallback_model, messages, tools, max_tokens, tool_choice), self.fallback_model
+            return (await self._create(self.fallback_model, messages, tools, max_tokens, tool_choice, first_try=True),
+                    self.fallback_model)
         except (groq.APIConnectionError, groq.InternalServerError):
-            return await self._create(self.model, messages, tools, max_tokens, tool_choice), self.model
+            return await self._create(self.model, messages, tools, max_tokens, tool_choice, first_try=True), self.model
 
     async def _create(
         self,
@@ -253,7 +254,9 @@ class GroqJSONCompleter:
     it has its own rate limit, and no streaming or tools."""
 
     def __init__(self, api_key: str, *, timeout_s: float = 45.0, http_client: Optional[httpx.AsyncClient] = None) -> None:
-        self._client = AsyncGroq(api_key=api_key, timeout=timeout_s, max_retries=1, http_client=http_client)
+        # No retries of the SDK's own: complete_json retries once itself, and never on a rate limit (the caller may
+        # try its fallback model instead, which is that one retry).
+        self._client = AsyncGroq(api_key=api_key, timeout=timeout_s, max_retries=0, http_client=http_client)
 
     async def aclose(self) -> None:
         await self._client.close()
@@ -265,19 +268,25 @@ class GroqJSONCompleter:
         if image_data_url is not None:
             user = [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": image_data_url}}]
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-        try:
-            response = await self._client.chat.completions.create(
-                model=model,
-                messages=cast(list[ChatCompletionMessageParam], messages),
-                max_completion_tokens=max_tokens,
-                temperature=0,
-                response_format={"type": "json_object"},
-            )
-        except groq.RateLimitError as exc:
-            raise LLMBusy(_retry_after(exc)) from exc
-        except groq.GroqError as exc:
-            logger.warning("Groq couldn't read a shared file: %s", exc)
-            raise LLMUnavailable(str(exc)) from exc
+        for attempt in (1, 2):  # one retry, for a connection or server error only
+            try:
+                response = await self._client.chat.completions.create(
+                    model=model,
+                    messages=cast(list[ChatCompletionMessageParam], messages),
+                    max_completion_tokens=max_tokens,
+                    temperature=0,
+                    response_format={"type": "json_object"},
+                )
+                break
+            except groq.RateLimitError as exc:
+                raise LLMBusy(_retry_after(exc)) from exc
+            except (groq.APIConnectionError, groq.InternalServerError) as exc:
+                if attempt == 2:
+                    logger.warning("Groq couldn't read a shared file: %s", exc)
+                    raise LLMUnavailable(str(exc)) from exc
+            except groq.GroqError as exc:
+                logger.warning("Groq couldn't read a shared file: %s", exc)
+                raise LLMUnavailable(str(exc)) from exc
         if not response.choices:
             return "{}"
         return response.choices[0].message.content or "{}"

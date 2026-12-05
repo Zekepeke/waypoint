@@ -34,7 +34,9 @@ from app.repositories import trip_versions as versions
 from app.repositories.trips import TRIPS
 from app.services.weather import WeatherService, in_forecast_range
 from app.services.wikipedia import WikipediaService
+from app.config import get_settings
 from recommendation_system import engine, search
+from recommendation_system.api import capacity
 from recommendation_system.budget import LiveCosts, lodging_for, side_trips_with_fares, summarize, with_estimates
 from recommendation_system.budget.summary import daily_cost_usd, plan_is_priced, total_cost_usd
 from recommendation_system.trip_styles import derive_styles
@@ -351,6 +353,8 @@ async def generate_for_trip(
     reused = pool is not None
     if stored:  # the stored pool still holds everything it searched for, so later style changes can use it all
         activity_types = stored[1]
+    else:  # a fresh search: past the day's Geoapify budget, only cities whose searches are stored (else 503)
+        await capacity.check(db, request, get_settings().geoapify_daily_budget)
     lap("stored_pool")
 
     try:
@@ -364,6 +368,8 @@ async def generate_for_trip(
         logger.exception("Generating trip %s's plan failed", trip_id)
         raise PlanGenerationFailed() from exc
     _with_pinned(result, pinned, config)
+    if not reused:
+        capacity.remember(db, request, result.pool.stops, now)
     lap("search_and_plan")
     # The places worth adding as stops of their own, worked out from the plan's places and nights (distances over the
     # stored list in memory, no searches) and stored with it: the planning page has them at once, with their photos

@@ -4,11 +4,14 @@ Where: a stay day is centered on its stop; a travel day on where it ends (the ni
 starts; the way-home day on where the trip was the day before).
 
 The search is cached in Firestore (eventSearches/{key}, keyed by the rounded point, the date and the radius) for
-CACHE_HOURS, so members opening the same day don't each spend a request. Without a key, or when Ticketmaster fails,
-the list is empty with a reason and the page says events aren't available: it never breaks the trip page.
+CACHE_HOURS, so members opening the same day don't each spend a request. When Ticketmaster fails, the list is empty
+with a reason and the page says events aren't available: it never breaks the trip page.
 
-Development: with no key and EVENTS_FIXTURE=1 the events come from fixtures/ticketmaster_sample.json, moved to the
-day and place being viewed, through the same normalizer, and never cached. Refused when APP_ENV is production."""
+Without a key, production (APP_ENV=production) shows the sample events in fixtures/ticketmaster_sample.json as source
+"sample", which the page labels "Sample events", so a deployment without Ticketmaster still shows what the feature does.
+Development shows none ("not configured"), unless EVENTS_FIXTURE=1 serves the same file as source "fixture", unlabeled,
+to work on the page as if it were live (ignored in production). Either way the events are moved to the day and place
+being viewed, go through the same normalizer, and are never cached."""
 
 from __future__ import annotations
 
@@ -43,7 +46,7 @@ def fixture_enabled(settings: Settings) -> bool:
     if not settings.events_fixture or settings.ticketmaster_api_key:
         return False
     if settings.is_production:
-        logger.error("EVENTS_FIXTURE is set in production: ignored, events are unavailable instead")
+        logger.error("EVENTS_FIXTURE is set in production: ignored (production shows labeled sample events instead)")
         return False
     return True
 
@@ -147,6 +150,9 @@ async def events_for_day(
         if fixture_enabled(settings):
             return EventsResponse(date=when, events=ticketmaster.normalize(fixture_body(when, near), when),
                                   source="fixture")
+        if settings.is_production:
+            return EventsResponse(date=when, events=ticketmaster.normalize(fixture_body(when, near), when),
+                                  source="sample")
         return EventsResponse(date=when, available=False, reason="not_configured")
 
     key = cache_key(near, when)

@@ -61,6 +61,7 @@ html[data-theme-fade] body { transition-property: background-color, color, borde
 /* Search and trust sit above the horizon so they stay readable and clickable */
 .lp-hero-actions { position: relative; z-index: 24; display: grid; gap: var(--space-5); width: min(100%, calc(56rem + var(--lp-gutter) * 2)); margin-top: clamp(2rem, 6vh, 3.5rem); padding-inline: var(--lp-gutter); }
 .lp-search { width: 100%; }
+.lp-example-link { justify-self: start; }
 .lp-trust { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-6); margin: 0; padding: 0; list-style: none; color: var(--color-text-secondary); font-size: var(--font-size-body-sm); }
 .lp-trust li { display: inline-flex; align-items: center; gap: var(--space-2); }
 .lp-trust svg { flex: none; color: var(--color-success); }

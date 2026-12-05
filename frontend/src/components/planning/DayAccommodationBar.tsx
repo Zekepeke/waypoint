@@ -21,6 +21,8 @@ export interface DayAccommodationBarProps {
   booked?: BookedHotelDay | null;
   /** Remove that booking (owners and editors); unset hides the button. */
   onRemoveBooking?: () => void;
+  /** Someone who can only look at the trip: its hotel, if it has one, and no prompt to go find one. */
+  readOnly?: boolean;
 }
 
 /** A day's hotel in the itinerary's header: a row like the flight's button, opening the hotel card (HotelCard). */
@@ -35,6 +37,7 @@ export default function DayAccommodationBar({
   onOpenCompare,
   booked,
   onRemoveBooking,
+  readOnly = false,
 }: DayAccommodationBarProps) {
   const [open, setOpen] = useState(false);
 
@@ -52,6 +55,7 @@ export default function DayAccommodationBar({
   }
   const currentHotel = hotel ?? hotelResponse?.hotel;
 
+  if (!currentHotel && readOnly) return null;
   if (!currentHotel && (!hotelResponse || !hotelResponse.hasHotels)) {
     // No lodging could be found for this night: nothing to pick, and no prompt to go looking.
     if (unavailable && !isLastDay) {

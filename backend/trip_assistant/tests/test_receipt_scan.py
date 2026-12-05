@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 from app.services.receipt_scan import _cents, parse_receipt
-from trip_assistant.llm.types import LLMBusy
+from trip_assistant.llm.types import BUSY_MESSAGE, LLMBusy, LLMUnavailable
 from trip_assistant.tests.helpers import EDITOR, OUTSIDER, TRIP_ID, Harness
 from trip_assistant.tests.test_attachments import make_pdf, make_png
 
@@ -105,11 +105,18 @@ def test_someone_not_on_the_trip_cant_read_receipts_for_it(harness: Harness) -> 
     assert harness.reader.calls == []
 
 
-def test_a_busy_model_says_when_to_try_again(harness: Harness) -> None:
+def test_a_busy_model_says_its_busy(harness: Harness) -> None:
     harness.reader.answers = [LLMBusy(17)]
     response = harness.client.post(URL, files={"file": ("receipt.png", make_png(), "image/png")})
     assert response.status_code == 503
-    assert "receipts" in response.json()["error"]["message"] and "15 seconds" in response.json()["error"]["message"]
+    assert response.json()["error"]["message"] == BUSY_MESSAGE
+
+
+def test_a_failed_model_names_the_receipt(harness: Harness) -> None:
+    harness.reader.answers = [LLMUnavailable("down")]
+    response = harness.client.post(URL, files={"file": ("receipt.png", make_png(), "image/png")})
+    assert response.status_code == 503
+    assert response.json()["error"]["message"] == "We couldn't read the receipt right now. Please try again in a minute."
 
 
 @pytest.mark.parametrize("name,data,kind", [("event.ics", b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n",

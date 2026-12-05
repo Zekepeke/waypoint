@@ -7,6 +7,7 @@ its own, so move the counters to a shared store (e.g. Firestore or Redis) before
 
 from __future__ import annotations
 
+import math
 import time
 from collections import deque
 from typing import Optional
@@ -21,15 +22,28 @@ from app.schemas.users import UserOut
 MAX_TRACKED_KEYS = 10_000
 
 
-class SlidingWindow:
-    """At most `limit` calls per key in any `window_s` seconds."""
+def wait_words(seconds: float) -> str:
+    """How long to wait, as a person would say it: "in a few seconds", "in about 20 seconds", "in about 3 minutes"."""
+    if seconds < 10:
+        return "in a few seconds"
+    if seconds < 55:
+        return f"in about {max(10, round(seconds / 5) * 5)} seconds"
+    minutes = math.ceil(seconds / 60)
+    return "in about a minute" if minutes == 1 else f"in about {minutes} minutes"
 
-    def __init__(self, window_s: float) -> None:
+
+class SlidingWindow:
+    """At most `limit` calls per key in any `window_s` seconds. `message` is what the caller is told when over it,
+    with "{wait}" for how long until they can go again."""
+
+    def __init__(self, window_s: float, message: str = "You're going a bit fast. Try again {wait}.") -> None:
         self.window_s = window_s
+        self.message = message
         self._calls: dict[str, deque[float]] = {}
 
     def hit(self, key: str, limit: int, now: Optional[float] = None) -> None:
-        """Count a call for this key, or raise RateLimited if it already made `limit` in the window."""
+        """Count a call for this key, or raise RateLimited (saying when to try again) if it already made `limit`
+        in the window."""
         now = time.monotonic() if now is None else now
         calls = self._calls.get(key)
         if calls is None:
@@ -41,20 +55,23 @@ class SlidingWindow:
         while calls and now - calls[0] >= self.window_s:
             calls.popleft()
         if len(calls) >= limit:
-            raise RateLimited()
+            wait = calls[len(calls) - limit] + self.window_s - now if limit > 0 else self.window_s
+            raise RateLimited(self.message.format(wait=wait_words(max(0.0, wait))))
         calls.append(now)
 
     def reset(self) -> None:
         self._calls.clear()
 
 
-places_window = SlidingWindow(60.0)
+places_window = SlidingWindow(60.0, "You're searching faster than we can keep up. Try again {wait}.")
 photos_window = SlidingWindow(60.0)
-generation_window = SlidingWindow(3600.0)
+generation_window = SlidingWindow(
+    3600.0, "You've planned a lot of trips in the last hour. You can plan another {wait}.")
+regeneration_window = SlidingWindow(60.0, "You're rebuilding days faster than we can keep up. Try again {wait}.")
 location_window = SlidingWindow(60.0)
 location_reads_window = SlidingWindow(60.0)
-chat_window = SlidingWindow(60.0)
-upload_window = SlidingWindow(60.0)
+chat_window = SlidingWindow(60.0, "You're sending messages faster than the assistant can answer. Try again {wait}.")
+upload_window = SlidingWindow(60.0, "You've shared a lot of files in the last minute. Try again {wait}.")
 game_window = SlidingWindow(60.0)
 
 
@@ -100,6 +117,16 @@ def limit_generation(
 ) -> UserOut:
     """At most GENERATIONS_PER_HOUR fresh trip generations an hour (each costs ~100-200 Geoapify credits)."""
     generation_window.hit(f"user:{caller.uid}", settings.generations_per_hour)
+    return caller
+
+
+def limit_day_regenerations(
+    caller: UserOut = Depends(require_profile),
+    settings: Settings = Depends(get_settings),
+) -> UserOut:
+    """At most DAY_REGENERATIONS_PER_MINUTE single-day rebuilds a minute (previews and applies together): they spend
+    no paid quota, but each runs the planner on the one backend instance."""
+    regeneration_window.hit(f"user:{caller.uid}", settings.day_regenerations_per_minute)
     return caller
 
 

@@ -143,6 +143,7 @@ def _write_trip(db: FirestoreClient, trip: PremadeTrip, now: datetime) -> int:
         doc["createdAt"] = (existing.to_dict() or {}).get("createdAt", now)
 
     days = build.day_docs(trip)
+    doc.update(_derived(trip, days, now))
     day_col = ref.collection("days")
     stale = [d for d in day_col.list_documents() if d.id not in days]
 
@@ -157,6 +158,28 @@ def _write_trip(db: FirestoreClient, trip: PremadeTrip, now: datetime) -> int:
         batch.delete(old)
     batch.commit()
     return len(stale)
+
+
+def _derived(trip: PremadeTrip, days: dict[str, dict], now: datetime) -> dict[str, object]:
+    """What a trip keeps about its plan (styles, map points, costs), worked out now as a read of the plan would
+    (recommendation_system/api/service.py remember_trip_styles), so no visitor's first view writes it."""
+    from app.services.trip_preview import map_points
+    from recommendation_system.api.service import current_budget
+    from recommendation_system.budget.summary import daily_cost_usd, total_cost_usd
+    from recommendation_system.config import get_recommender_config
+    from recommendation_system.trip_styles import derive_styles
+
+    plan = [Day.model_validate(d) for d in days.values()]
+    latest = build.generation_doc(trip, now)
+    fields: dict[str, object] = {"derivedStyles": derive_styles(plan, get_recommender_config()),
+                                 "mapPoints": map_points(latest, False)}
+    cost = daily_cost_usd(plan, float(latest.get("transitPerDayUsd") or 0.0))
+    if cost is not None:
+        fields["dailyCostUsd"] = cost
+    total = total_cost_usd(current_budget(latest, plan, None))
+    if total is not None:
+        fields["costUsd"] = total
+    return fields
 
 
 async def _store_route(db: FirestoreClient, trip: PremadeTrip, route_fn: Optional[RouteFn]) -> str:

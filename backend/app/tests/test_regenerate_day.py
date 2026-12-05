@@ -328,3 +328,38 @@ def test_a_day_left_with_only_meals_is_400(plan: FakePlan) -> None:
     status, code, message, _ = _ERRORS[type(raised.value)]
     assert (status, code) == (400, "REGENERATE_TOO_FEW_PLACES")
     assert message == "Not enough places nearby fit these settings. Try without Indoor only."
+
+
+def test_rebuilding_days_is_rate_limited_per_person_with_a_plain_message(plan: FakePlan,
+                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from app import dependencies
+    from app.config import get_settings
+    from app.firebase import get_db
+    from app.main import app
+    from app.repositories import trips as trips_repo
+    from recommendation_system.api import router as plan_router
+    from trip_assistant.tests.helpers import make_profile
+
+    trip = make_trip(members={"uid-1": "editor"}).model_copy(update={
+        "version": 3, "start_date": REQUEST.start_date, "end_date": REQUEST.end_date, "pinned_items": []})
+    store = InMemoryChangeStore()
+    store.seed(trip, plan.days, plan.latest, plan.recs)
+    monkeypatch.setattr(trips_repo, "get_trip", lambda db, trip_id: trip)
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile("uid-1")
+    app.dependency_overrides[get_db] = lambda: None
+    app.dependency_overrides[plan_router.get_change_store] = lambda: store
+    app.dependency_overrides[get_settings] = lambda: get_settings().model_copy(update={"day_regenerations_per_minute": 2})
+    api = TestClient(app)
+    base = f"/trips/{trip.id}/plan/days/{DAY.isoformat()}/regenerate"
+    try:
+        assert api.post(f"{base}/preview", json={}).status_code == 200
+        assert api.post(f"{base}/preview", json={}).status_code == 200
+        refused = api.post(f"{base}/apply?expectedVersion=3", json={"hash": "x"})  # previews and applies count together
+        assert refused.status_code == 429
+        assert refused.json()["error"] == {
+            "code": "RATE_LIMITED", "field": None,
+            "message": "You're rebuilding days faster than we can keep up. Try again in about a minute."}
+    finally:
+        app.dependency_overrides.clear()

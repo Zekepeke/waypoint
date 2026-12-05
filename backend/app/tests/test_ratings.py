@@ -102,7 +102,7 @@ def test_rating_saves_the_totals_without_touching_version_or_updated_at(emulator
     created = trips_repo.create_trip(emulator_db, caller=owner, payload=TripCreate.model_validate({
         "name": "Rome", "tripType": "destination", "startDate": date(2026, 11, 2).isoformat(),
         "endDate": date(2026, 11, 4).isoformat(), "isRoundTrip": False, "visibility": "public", "isPublic": True,
-        "primaryDestination": "Rome", "stops": [{"placeId": "osm_R41485", "name": "Rome"}], "preferences": {},
+        "primaryDestination": "Rome", "stops": [{"placeId": "osm_R41485", "name": "Rome"}], "preferences": {"budget": 500},
     }))
     before = emulator_db.collection("trips").document(created.id).get().to_dict()
     ratings.rate(emulator_db, created, make_profile(uid="rater-1"), 4.0)

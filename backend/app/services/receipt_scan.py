@@ -30,6 +30,8 @@ from trip_assistant.llm.client import JSONCompleter
 from trip_assistant.llm.types import LLMError
 
 logger = logging.getLogger(__name__)
+# The model failed (not busy): what to say instead of BUSY_MESSAGE.
+UNREADABLE_NOW = "We couldn't read the receipt right now. Please try again in a minute."
 
 MAX_LINES = 60
 CENTS_PER_LINE_SLACK = 2  # items may differ from the subtotal by rounding, up to 2 cents a line
@@ -118,7 +120,7 @@ async def _read(completer: JSONCompleter, model: str, trip: TripOut, *, text: Op
                            text_label="The receipt's text", max_tokens=2000)
     except LLMError as exc:
         logger.warning("Couldn't read a receipt (trip %s): %s", trip.id, exc)
-        raise AssistantUnavailable(_busy(exc).replace("confirmations", "receipts")) from exc
+        raise AssistantUnavailable(_busy(exc, UNREADABLE_NOW)) from exc
     return parse_receipt(answer)
 
 

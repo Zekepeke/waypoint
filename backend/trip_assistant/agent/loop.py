@@ -34,6 +34,7 @@ from trip_assistant.agent.links import clean_links, ids_in_tool_result, link_nam
 from trip_assistant.conversations.models import MessageUsage, NewMessage, SharedFile, StoredToolCall
 from trip_assistant.llm.client import LLMClient
 from trip_assistant.llm.types import (
+    BUSY_MESSAGE,
     ChatMessage,
     Completed,
     LLMBusy,
@@ -143,9 +144,7 @@ def _stored_calls(calls: Sequence[ToolCall]) -> list[StoredToolCall]:
 
 
 def _busy_message(error: LLMBusy) -> str:
-    if error.retry_after_s:
-        return f"The assistant is busy right now. Try again in about {int(error.retry_after_s + 0.999)} seconds."
-    return "The assistant is busy right now. Try again in a minute."
+    return BUSY_MESSAGE
 
 
 async def run_turn(

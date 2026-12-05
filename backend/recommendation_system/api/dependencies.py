@@ -11,8 +11,10 @@ from recommendation_system.places.destinations import (
     DestinationStore,
     join_stored,
 )
+from recommendation_system.places.geoapify_usage import firestore_store, usage as geoapify_usage
 from recommendation_system.places.http import shared_http
 from recommendation_system.places.photos import PlacePhotoFinder
+from recommendation_system.places.stored_searches import StoredSearches
 
 
 def get_photo_finder() -> PlacePhotoFinder:
@@ -51,8 +53,28 @@ def get_destination_store() -> DestinationStore:
     return _destination_store
 
 
+_stored_searches: Optional[StoredSearches] = None
+
+
+def get_stored_searches() -> StoredSearches:
+    """The place searches kept in Firestore (places/stored_searches.py), and the day's Geoapify credits counted there
+    too (places/geoapify_usage.py): both shared by every request in the process."""
+    global _stored_searches
+    from app.firebase import get_db
+
+    if not geoapify_usage.attached:
+        geoapify_usage.attach(*firestore_store(get_db))
+    if _stored_searches is None:
+        _stored_searches = StoredSearches(get_db)
+    return _stored_searches
+
+
 async def get_places_client() -> AsyncIterator[PlacesClient]:
-    """A client per request over the shared connections. Tests override this with a fake."""
-    async with OpenDataPlacesClient(http=shared_http(), owns_http=False,
-                                    destinations=get_destination_store()) as client:
+    """A client per request over the shared connections, with the stored searches under its memory cache and the
+    day's Geoapify budget. Tests override this with a fake."""
+    from app.config import get_settings
+
+    async with OpenDataPlacesClient(http=shared_http(), owns_http=False, destinations=get_destination_store(),
+                                    stored=get_stored_searches(),
+                                    daily_budget=get_settings().geoapify_daily_budget) as client:
         yield client

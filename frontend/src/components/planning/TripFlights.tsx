@@ -381,6 +381,8 @@ export interface MainFlightCardProps {
   bookedFlights?: readonly BookedFlightRow[];
   /** Remove an imported booking by its pinned item's id (owners and editors); unset hides the buttons. */
   onRemoveBooking?: (itemId: string, title: string) => void;
+  /** Pick the trip's flight (owners and editors). Unset, the card only shows the flight it has: no searching for one,
+   * and nothing at all when there is none (someone who can only look at the trip). */
   onFlightSelect?: (selected: FlightRouteResult) => void;
   /** The additional destinations' legs that have no place of their own among the days (driven, or not matched). */
   sideTripFlights?: SideTripFlights | null;
@@ -443,13 +445,12 @@ export function MainFlightCard({
   const otherBookedFlights = bookedFlights.filter((f) => !f.isTripFlight);
   const tripBookedFlight = bookedFlights.find((f) => f.isTripFlight);
 
+  const canPick = Boolean(onFlightSelect);
   const shows = Boolean(
     activeFlight ||
     bookedFlights.length > 0 ||
     sideLegs.length > 0 ||
-    flightResponse?.hasFlight ||
-    tripType === "destination" ||
-    (startCityName && destinationCityName)
+    (canPick && (flightResponse?.hasFlight || tripType === "destination" || (startCityName && destinationCityName)))
   );
   if (!shows) return null;
 
@@ -597,7 +598,7 @@ export function MainFlightCard({
                 <FlightSummary
                   flight={activeFlight}
                   startDate={startDate}
-                  onSwap={() => setIsSwappingFlight(true)}
+                  onSwap={canPick ? () => setIsSwappingFlight(true) : undefined}
                   options={flightOptions}
                   confirmationNumber={bookedFlightConfirmation}
                   onRemove={
@@ -609,13 +610,15 @@ export function MainFlightCard({
               ) : (
                 <div className="py-2 text-center text-muted">
                   <p className="text-xs">No live flight selected for this route.</p>
-                  <button
-                    type="button"
-                    onClick={() => setIsSwappingFlight(true)}
-                    className="mt-2 px-3 py-1 text-xs font-semibold text-black bg-amber/10 hover:bg-amber/20 rounded-lg border border-amber/30 cursor-pointer inline-flex items-center gap-1"
-                  >
-                    <span className="text-black">Search flight options</span>
-                  </button>
+                  {canPick && (
+                    <button
+                      type="button"
+                      onClick={() => setIsSwappingFlight(true)}
+                      className="mt-2 px-3 py-1 text-xs font-semibold text-black bg-amber/10 hover:bg-amber/20 rounded-lg border border-amber/30 cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <span className="text-black">Search flight options</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>

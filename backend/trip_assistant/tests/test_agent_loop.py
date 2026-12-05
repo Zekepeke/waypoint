@@ -148,9 +148,9 @@ def test_empty_answer_is_an_error() -> None:
     assert events == [TurnFailed("ASSISTANT_ERROR", "The assistant didn't come up with an answer. Please try again.")]
 
 
-def test_provider_rate_limit_is_busy_with_retry_hint() -> None:
+def test_provider_rate_limit_is_busy() -> None:
     events = _run(ScriptedLLMClient([LLMBusy(retry_after_s=12.2)]), ToolRegistry())
-    assert events == [TurnFailed("ASSISTANT_BUSY", "The assistant is busy right now. Try again in about 13 seconds.")]
+    assert events == [TurnFailed("ASSISTANT_BUSY", "Lots of people are planning right now, try again in a minute.")]
 
 
 def test_answer_text_streams_as_deltas() -> None:

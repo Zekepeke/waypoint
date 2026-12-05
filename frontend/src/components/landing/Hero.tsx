@@ -15,6 +15,7 @@ import {
   type TripFilters,
 } from "@/components/landing/filters";
 import ThemeSwitch from "@/components/landing/ThemeSwitch";
+import { routes } from "@/lib/routes";
 import { tripPhotos } from "@/lib/tripPhotos";
 
 const CHECK = (
@@ -80,6 +81,10 @@ export default function Hero({ filters, setRegion, setStyle, setDuration, childr
             </svg>
           </Link>
         </form>
+
+        <Link className="wp-button wp-button--secondary wp-button--sm lp-example-link" href={routes.exampleTrip}>
+          See an example trip
+        </Link>
 
         <ul className="lp-trust">
           <li>{CHECK}Itineraries built around real places</li>

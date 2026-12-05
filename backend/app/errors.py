@@ -73,6 +73,11 @@ class TripTooShort(DomainError): ...
 class PlacesUnavailable(DomainError): ...
 
 
+# Past the day's Geoapify budget, a trip that would search a new city (recommendation_system/api/capacity.py). The
+# message names the cities that can still be planned.
+class AtCapacity(DomainError): ...
+
+
 # ---- pinned items (Story 10) ----
 
 
@@ -418,6 +423,7 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     LocationNotAnArea: (422, "LOCATION_NOT_AN_AREA", "Each stop must be a city, region or park picked from the location search.", "stops"),
     TripTooShort: (422, "TRIP_TOO_SHORT", "This trip is too short to cover the driving between its stops. Add days or remove a stop.", None),
     PlacesUnavailable: (503, "PLACES_UNAVAILABLE", "We couldn't reach the places service. Please try again.", None),
+    AtCapacity: (503, "AT_CAPACITY", "We're at capacity for new cities today. Please try again tomorrow.", None),
     PlanGenerationFailed: (502, "plan_generation_failed", "We couldn't generate your plan. Try again.", None),
     PinnedOutsideTripDates: (422, "outside_trip_dates", "That day isn't one of this trip's days.", "date"),
     PinnedOverlap: (422, "pinned_overlap", "This overlaps another pinned item. Remove it first.", None),

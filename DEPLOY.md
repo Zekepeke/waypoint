@@ -49,10 +49,11 @@ modal secret create waypoint-prod --from-dotenv backend/waypoint-prod.env --forc
 
 - `MAPBOX_API_KEY`: driving routes (falls back to Geoapify). Use the secret `sk.`/server token, not the browser's `pk.` token.
 - `TOMTOM_API_KEY`: opening hours for restaurants, cafes, bars and shops.
-- `TICKETMASTER_API_KEY`: events near a trip day.
+- `TICKETMASTER_API_KEY`: events near a trip day. Without it the planner shows sample events, labeled "Sample events".
+- `GEOAPIFY_DAILY_BUDGET`: Geoapify credits a day before new cities are refused (default 2500 of the free 3,000; see [Before a crowd](#5-before-a-crowd)).
 - `MAPILLARY_ACCESS_TOKEN`, `UNSPLASH_ACCESS_KEY`, `PEXELS_API_KEY`: place and trip photos.
 - `DUFFEL_API_TOKEN`, `IGNAV_API_KEY`: flights. `ENABLE_BOOKING_API`, `RAPIDAPI_BOOKING_KEY`, `RAPIDAPI_BOOKING_HOST`: hotels.
-- `ENABLE_WEATHER`, `ENABLE_WIKIPEDIA_PHOTOS`, `GROQ_MODEL`, `GROQ_FALLBACK_MODEL`, `GROQ_EXTRACT_MODEL`, and the per-user limits (`GENERATIONS_PER_HOUR`, `CHAT_MESSAGES_PER_MINUTE`, ...), which have working defaults.
+- `ENABLE_WEATHER`, `ENABLE_WIKIPEDIA_PHOTOS`, `GROQ_MODEL`, `GROQ_FALLBACK_MODEL`, `GROQ_EXTRACT_MODEL`, and the per-user limits (`GENERATIONS_PER_HOUR`, `DAY_REGENERATIONS_PER_MINUTE`, `CHAT_MESSAGES_PER_MINUTE`, ...), which have working defaults.
 
 **Must NOT be set**
 
@@ -131,8 +132,48 @@ firebase deploy --only firestore:rules,firestore:indexes
 Mapbox account > Tokens > the public `pk.` token used for `NEXT_PUBLIC_MAPBOX_TOKEN` > **URL restrictions**: add `https://gowaypoint.vercel.app` (keep `http://localhost:3000` for development).
 A token restricted to other URLs shows a blank map in production.
 
+## 5. Before a crowd
+
+A room of people planning at once shares one Geoapify key (3,000 credits a day) and one Groq key.
+
+**Geoapify.**
+Every Geoapify answer is counted per UTC day in Firestore (`geoapifyUsage/{YYYY-MM-DD}`).
+A new city costs about 60-100 credits; a city planned in the last week costs close to none, because its searches are kept in Firestore (`placeSearches`) and listed in `cachedCities`.
+Past `GEOAPIFY_DAILY_BUDGET` (default 2500), planning a city that isn't cached answers "We're at capacity for new cities today. Try one of these: ..." with the cached ones, and autocomplete uses Photon alone.
+So plan the cities you expect people to pick the day before (each one once, while signed in), and they stay cheap for a week.
+To see the day's count: Firestore console > `geoapifyUsage` > today's document.
+
+Optional: Firestore console > TTL policies > add `expireAt` on the `placeSearches` collection, so searches older than a week are deleted instead of only ignored.
+
+**Per-user limits.** Add these to `backend/waypoint-prod.env`, recreate the secret and redeploy (section 1):
+
+```sh
+# Default 30. Fresh and re-planned trips together.
+GENERATIONS_PER_HOUR=6
+# Default 10. Rebuilding one day (previews and applies together).
+DAY_REGENERATIONS_PER_MINUTE=6
+# Default 6. Each message is a few Groq calls.
+CHAT_MESSAGES_PER_MINUTE=4
+# Default 6. Booking import, receipts and files shared in the chat.
+CHAT_UPLOADS_PER_MINUTE=3
+```
+
+When Groq is rate limited the assistant, booking import and receipt scanning say "Lots of people are planning right now, try again in a minute." after at most one retry.
+
+**The example trip.**
+The landing page's "See an example trip" opens `/trip-planning?id=example-trip`: a public, read-only trip owned by the system account, planned by the real engine.
+Seed it once (it asks you to type the project id; about 60-100 Geoapify credits, and it caches Chicago):
+
+```sh
+cd backend && .venv/bin/python ../scripts/seed_demo_trip.py
+```
+
+Re-running it leaves an existing plan alone; `--regenerate` plans it again.
+Then open the link while signed out: the plan shows with no edit controls and no assistant.
+
 ## Checklist after a deploy
 
 1. `curl <modal-url>/health` returns `"firestore": "ok"`.
 2. https://gowaypoint.vercel.app/browse loads trips, and the browser console has no CORS or `NEXT_PUBLIC_API_BASE_URL` errors.
 3. Sign up, sign in with Google, create a trip, open it on the map, ask the assistant a question.
+4. Signed out, "See an example trip" on the landing page opens the example trip read-only.

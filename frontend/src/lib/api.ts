@@ -248,9 +248,9 @@ async function request<T>(
  * routing) were unreachable or over their limits. */
 export const API_CONNECTION_MESSAGE = "Error: API connection error. Try Again Later.";
 export const API_CONNECTION_CODE = "API_CONNECTION_ERROR";
-// Backend error codes that mean an outside service didn't answer (a timeout, its rate or daily limit), not a mistake
-// in what was asked.
-const CONNECTION_ERROR_CODES = new Set(["PLACES_UNAVAILABLE", "SERVICE_UNAVAILABLE", "RATE_LIMITED"]);
+// Backend error codes that mean an outside service didn't answer (a timeout, an outage), not a mistake in what was
+// asked. Not RATE_LIMITED or AT_CAPACITY: their messages say how long to wait or which cities can still be planned.
+const CONNECTION_ERROR_CODES = new Set(["PLACES_UNAVAILABLE", "SERVICE_UNAVAILABLE"]);
 
 /** The ApiError (or subclass) a failed response's error envelope describes. */
 export async function errorFromResponse(res: Response): Promise<ApiError> {
@@ -2644,7 +2644,8 @@ export interface TripEventsResponse {
   /** False when events can't be had right now (no key, the provider failed): say so instead of "none found". */
   available: boolean;
   reason?: "not_configured" | "provider_error" | "no_location" | null;
-  source: "ticketmaster" | "fixture" | "cache";
+  /** "sample": a deployment without Ticketmaster shows sample events, labeled "Sample events". */
+  source: "ticketmaster" | "fixture" | "cache" | "sample";
 }
 
 export interface PinnedItem {

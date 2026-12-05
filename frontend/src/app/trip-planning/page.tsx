@@ -4184,7 +4184,7 @@ function TripPlanningContent({
                     bookedFlightConfirmation={bookedFlightConfirmation}
                     bookedFlights={bookedFlightRows}
                     onRemoveBooking={tripId && canEditPlan ? (itemId, title) => void removePinned(itemId, title) : undefined}
-                    onFlightSelect={handleFlightSelect}
+                    onFlightSelect={viewOnly ? undefined : handleFlightSelect}
                     sideTripFlights={sideTripFlights}
                     sideLegs={unplacedSideLegs}
                     sideLegPicks={sideLegPicks}
@@ -4319,6 +4319,7 @@ function TripPlanningContent({
                               hotelResponse={isRoadTripHotels ? stayForDayNumber(dayGroup.dayNumber)?.hotels : loadedTrip?.hotelOptions}
                               destinationCity={stayForDayNumber(dayGroup.dayNumber)?.name ?? (getDayCity(dayGroup, loadedTrip) || loadedTrip?.primaryDestination)}
                               onHotelSelect={(hotel) => handleHotelSelectForDay(dayGroup.dayNumber, hotel)}
+                              readOnly={viewOnly}
                               booked={dayGroup.planDate ? bookedHotels.get(dayGroup.planDate) ?? null : null}
                               onRemoveBooking={
                                 tripId && canEditPlan && dayGroup.planDate && bookedHotels.get(dayGroup.planDate)

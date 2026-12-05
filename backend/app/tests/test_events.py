@@ -190,7 +190,21 @@ def test_fixture_mode_serves_the_sample_on_the_day_and_never_caches_it(collab):
 
     use(fake, ticketmaster_api_key="", events_fixture=True, app_env="production")  # never in production, even asked
     res = collab.as_(collab.editor).get(events_url(collab))
-    assert (res.json()["available"], res.json()["reason"]) == (False, "not_configured")
+    assert res.json()["source"] == "sample"  # production's labeled samples instead
+
+
+def test_production_without_a_key_shows_labeled_samples_and_development_none(collab):
+    fake = FakeTicketmaster()
+    use(fake, ticketmaster_api_key="", events_fixture=False, app_env="production")
+    body = collab.as_(collab.editor).get(events_url(collab)).json()
+    assert body["available"] and body["source"] == "sample" and len(body["events"]) == 6
+    assert {e["localDate"] for e in body["events"]} == {"2026-11-03"}
+    assert fake.requests == []
+    assert not cached_doc(collab, service.day_location(collab.db, collab.trip_id, DAY)).exists
+
+    use(fake, ticketmaster_api_key="", events_fixture=False, app_env="development")
+    body = collab.as_(collab.editor).get(events_url(collab)).json()
+    assert (body["available"], body["reason"]) == (False, "not_configured")
 
 
 def test_only_members_and_only_the_trips_days(collab):

@@ -31,11 +31,14 @@ export interface NearbyEventsDialogProps {
 type Listing =
   | { state: "loading" }
   | { state: "unavailable" }
-  | { state: "ready"; events: TripEvent[] };
+  | { state: "ready"; events: TripEvent[]; sample: boolean };
 
 export const UNAVAILABLE_MESSAGE = "Events aren't available right now.";
 export const NONE_MESSAGE = "No events found near you this day.";
 export const CONFLICT_MESSAGE = "This trip changed, try again.";
+/** Shown over the sample events a deployment without a Ticketmaster key serves (source "sample"). */
+export const SAMPLE_TITLE = "Sample events";
+export const SAMPLE_MESSAGE = "These are examples of what this shows, not real events happening that day.";
 
 function EventImage({ event }: { event: TripEvent }) {
   const [failed, setFailed] = useState(false);
@@ -206,7 +209,11 @@ export default function NearbyEventsDialog({
     getDayEvents(tripId, date)
       .then((found) => {
         if (!live) return;
-        setListing(found.available ? { state: "ready", events: found.events } : { state: "unavailable" });
+        setListing(
+          found.available
+            ? { state: "ready", events: found.events, sample: found.source === "sample" }
+            : { state: "unavailable" },
+        );
       })
       .catch(() => {
         if (live) setListing({ state: "unavailable" });
@@ -217,7 +224,13 @@ export default function NearbyEventsDialog({
   }, [open, tripId, date]);
 
   return (
-    <Modal open={open} onClose={onClose} title="Events nearby" description={dayLabel} size="wide">
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={listing.state === "ready" && listing.sample ? SAMPLE_TITLE : "Events nearby"}
+      description={dayLabel}
+      size="wide"
+    >
       {chosen ? (
         <ConfirmAdd event={chosen} date={date} onBack={() => setChosen(null)} onAdd={onAdd} />
       ) : listing.state === "loading" ? (
@@ -229,16 +242,19 @@ export default function NearbyEventsDialog({
       ) : listing.events.length === 0 ? (
         <p className="wp-alert wp-alert--info">{NONE_MESSAGE}</p>
       ) : (
-        <ul className="flex flex-col gap-3">
-          {listing.events.map((event) => (
-            <EventCard
-              key={event.id}
-              event={event}
-              added={pinnedEventIds.has(event.id)}
-              onAdd={() => setChosen(event)}
-            />
-          ))}
-        </ul>
+        <>
+          {listing.sample && <p className="wp-alert wp-alert--info mb-3">{SAMPLE_MESSAGE}</p>}
+          <ul className="flex flex-col gap-3">
+            {listing.events.map((event) => (
+              <EventCard
+                key={event.id}
+                event={event}
+                added={pinnedEventIds.has(event.id)}
+                onAdd={() => setChosen(event)}
+              />
+            ))}
+          </ul>
+        </>
       )}
     </Modal>
   );

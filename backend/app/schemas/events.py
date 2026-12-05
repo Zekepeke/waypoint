@@ -49,4 +49,6 @@ class EventsResponse(_CamelModel):
     events: list[EventOut] = Field(default_factory=list)
     available: bool = True
     reason: Optional[UnavailableReason] = None
-    source: Literal["ticketmaster", "fixture", "cache"] = "ticketmaster"
+    # "sample": production without a Ticketmaster key, the sample events (the page labels them "Sample events").
+    # "fixture": the same events in development with EVENTS_FIXTURE, unlabeled.
+    source: Literal["ticketmaster", "fixture", "cache", "sample"] = "ticketmaster"

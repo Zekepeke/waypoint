@@ -27,7 +27,7 @@ from trip_assistant.attachments.readers.image import image_data_url
 from trip_assistant.attachments.readers.pdf import read_pdf
 from trip_assistant.attachments.sniff import HEAD_BYTES, MAX_BYTES, sniff
 from trip_assistant.llm.client import JSONCompleter
-from trip_assistant.llm.types import LLMError
+from trip_assistant.llm.types import BUSY_MESSAGE, LLMBusy, LLMError
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +97,8 @@ async def read_attachment(
         extracted = await _extract(completer, model, trip, image=image)
     except LLMError as exc:
         logger.warning("Couldn't read a shared image (trip %s): %s", trip.id, exc)
-        raise AssistantUnavailable("We couldn't read that file right now. Please try again in a minute.") from exc
+        raise AssistantUnavailable(BUSY_MESSAGE if isinstance(exc, LLMBusy)
+                                   else "We couldn't read that file right now. Please try again in a minute.") from exc
     attachment.text, attachment.items = extracted.text, extracted.items
     if not extracted.text and not extracted.items:
         attachment.note = "No text could be read in it."

@@ -262,7 +262,10 @@ def test_storing_the_forecast_replaces_a_stored_typical_day(emulator_db: firesto
 
 @pytest.mark.anyio
 async def test_typical_days_are_cached_in_firestore(emulator_db: firestore.Client) -> None:
-    point = (round(40.0 + datetime.now().microsecond / 1e7, 2), -74.01)  # a place this run hasn't cached yet
+    # The emulator keeps documents between runs: start from no cached typical days at all.
+    for cached in emulator_db.collection(weather_module.TYPICAL_CACHE).list_documents():
+        cached.delete()
+    point = (40.07, -74.01)
     stops = [StopOut(index=0, query="X", name="X", location=LatLngOut(lat=point[0], lng=point[1]), radius_km=10.0)]
     first, seen = _service(_open_meteo(), db=emulator_db)
     await first.enrich_days([_day(TODAY + timedelta(days=30))], stops=stops, today=TODAY)

@@ -26,6 +26,7 @@ from recommendation_system.places.parsing import (
     rect_filter,
     text,
 )
+from recommendation_system.places.geoapify_usage import credits_for, usage
 from recommendation_system.places.pacing import Breaker, Pacer
 from recommendation_system.places.photon import parse_osm_place_id
 
@@ -58,10 +59,11 @@ def _pace(config: RecommenderConfig) -> Pacer:
 
 
 def reset_geoapify_state() -> None:
-    """Tests: no pacing carried over, and the breaker closed."""
+    """Tests: no pacing carried over, the breaker closed, and no credits counted."""
     if _pacer is not None:
         _pacer.reset()
     _breaker.reset()
+    usage.reset()
 
 
 class UnsupportedCategory(PlacesUnavailable):
@@ -108,7 +110,9 @@ class GeoapifyClient:
         if res.status_code != 200:
             logger.warning("Geoapify %s returned %s: %s", path, res.status_code, res.text[:300])
             raise PlacesUnavailable()
-        return res.json()
+        data = res.json()
+        usage.record(credits_for(path, data))  # the day's credits (GEOAPIFY_DAILY_BUDGET)
+        return data
 
     async def _get_json(self, path: str, params: dict[str, Any], timeout_s: Optional[float] = None) -> dict[str, Any]:
         data = await self._get(path, params, timeout_s=timeout_s)

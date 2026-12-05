@@ -34,7 +34,7 @@ from trip_assistant.attachments.readers.image import image_data_url
 from trip_assistant.attachments.readers.pdf import read_pdf
 from trip_assistant.attachments.service import check_file
 from trip_assistant.llm.client import JSONCompleter
-from trip_assistant.llm.types import LLMBusy, LLMError
+from trip_assistant.llm.types import BUSY_MESSAGE, LLMBusy, LLMError
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 PlaceFinder = Callable[[str], Awaitable[Sequence[MustVisitOption]]]
 
 UNSUPPORTED = "Upload the confirmation as a PDF or a screenshot (PNG, JPEG or WebP), or paste the email's text."
-BUSY = "We couldn't read the confirmation right now. Please try again in a minute."
+UNAVAILABLE = "We couldn't read the confirmation right now. Please try again in a minute."
 # The extract model's free tier reads about two confirmations a minute (8,000 tokens: ~2,400 for a screenshot, plus
 # the 1,500 its answer may take). Text (a pasted email, a PDF's) goes to the fallback model when it's limited (Groq
 # counts limits per model); a screenshot has no other model to go to (the extract model is the only vision one).
@@ -50,14 +50,10 @@ BUSY = "We couldn't read the confirmation right now. Please try again in a minut
 FALLBACK_MAX_TOKENS = 4000
 
 
-def _busy(exc: LLMError) -> str:
-    """What to tell the traveler when the model can't read it now: how long to wait, when a rate limit says."""
-    wait = exc.retry_after_s if isinstance(exc, LLMBusy) else None
-    if not isinstance(wait, (int, float)) or wait <= 0:
-        return BUSY
-    seconds = max(5, round(wait / 5) * 5)  # "about 20 seconds", not "17.3"
-    when = f"about {seconds} seconds" if seconds < 60 else "a minute"
-    return f"Too many confirmations were read in the last minute. Try again in {when}."
+def _busy(exc: LLMError, unavailable: str = UNAVAILABLE) -> str:
+    """What to tell the traveler when the model can't read it now: busy (rate limited, shared by everyone), or
+    `unavailable` (the provider failed)."""
+    return BUSY_MESSAGE if isinstance(exc, LLMBusy) else unavailable
 _MAX_LOOKUPS = 5  # place searches per confirmation (each a free Photon search; a long itinerary lists many)
 
 _SYSTEM = """\

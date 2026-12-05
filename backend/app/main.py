@@ -13,6 +13,7 @@ from app.routers import budget, bookings, events, game, invites, packing, person
 from recommendation_system.api import locations
 from recommendation_system.api import router as recommendations
 from recommendation_system.api import service as recommendation_service
+from recommendation_system.places.geoapify_usage import usage as geoapify_usage
 from recommendation_system.places.http import close_shared_http
 from trip_assistant.api import attachments as assistant_attachments
 from trip_assistant.api import changes as assistant_changes
@@ -25,13 +26,15 @@ async def lifespan(app: FastAPI):
     init_app()
     settings = get_settings()
     if settings.events_fixture and settings.is_production:
-        logging.getLogger(__name__).error("EVENTS_FIXTURE is set but APP_ENV is production: ignored.")
+        logging.getLogger(__name__).error("EVENTS_FIXTURE is set but APP_ENV is production: ignored (without a "
+                                          "TICKETMASTER_API_KEY, production shows labeled sample events).")
     elif settings.events_fixture:
         logging.getLogger(__name__).warning(
             "EVENTS_FIXTURE is on: events come from backend/fixtures/ticketmaster_sample.json when there's no "
             "TICKETMASTER_API_KEY. Development only; never set it in production.")
     yield
     await recommendation_service.flush_pending_saves()  # plans generated but not yet saved
+    await geoapify_usage.aflush()  # the day's Geoapify credits spent since the last write
     await close_shared_http()
     await close_llm_client()
 

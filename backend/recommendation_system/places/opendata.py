@@ -23,6 +23,14 @@ from recommendation_system.places.mapbox_geocoding import MapboxGeocoder, Mapbox
 from recommendation_system.places.photon import PhotonClient, photon_available, photon_unreliable
 from recommendation_system.places.tomtom import HOURS_CATEGORIES, LivePlace, TomTomHours, fill_hours
 from recommendation_system.places.destinations import DestinationStore, bundled_store
+from recommendation_system.places.geoapify_usage import usage as geoapify_usage
+from recommendation_system.places.stored_searches import (
+    StoredSearches,
+    place_from_dict,
+    place_to_dict,
+    stop_from_dict,
+    stop_to_dict,
+)
 from recommendation_system.places.wikimedia import WikimediaClient
 
 logger = logging.getLogger(__name__)
@@ -59,6 +67,8 @@ _resolved: TTLCache[LocationOption] = TTLCache(SEARCH_CACHE_TTL_S, max_items=500
 # Full searches still running, by query: a second request for the same text (the picker asking for the full list
 # after the instant one) waits for the same search instead of starting another.
 _autocomplete_running: dict[str, "asyncio.Task[list[LocationOption]]"] = {}
+# Writes to the stored searches, carried on after the search answers (held so they aren't collected mid-write).
+_storing: set["asyncio.Task[None]"] = set()
 
 
 def _plain(text: str) -> str:
@@ -91,12 +101,18 @@ class OpenDataPlacesClient:
         owns_http: Optional[bool] = None,
         tomtom_key: Optional[str] = None,
         destinations: Optional[DestinationStore] = None,
+        stored: Optional[StoredSearches] = None,
+        daily_budget: int = 0,
     ) -> None:
         """Pass a long-lived `http` (owns_http=False) to reuse its connections across requests; by default
-        a client passed in is still closed on exit, as before."""
+        a client passed in is still closed on exit, as before. `stored`: the searches kept in Firestore, under the
+        memory cache. `daily_budget`: Geoapify credits a day (GEOAPIFY_DAILY_BUDGET) past which known spots are
+        answered from stored searches and autocomplete asks Photon only; 0 never holds back."""
         settings = get_recommender_settings()
         self._config = config or get_recommender_config()
         self._destinations = destinations or bundled_store()
+        self._stored = stored
+        self._daily_budget = daily_budget
         self._owns_http = owns_http if owns_http is not None else True
         self._http = http or httpx.AsyncClient(timeout=self._config.search.timeout_s)
         limit = asyncio.Semaphore(self._config.search.concurrency)
@@ -123,6 +139,24 @@ class OpenDataPlacesClient:
     async def __aexit__(self, *exc: object) -> None:
         if self._owns_http:
             await self._http.aclose()
+
+    async def _over_budget(self) -> bool:
+        return await geoapify_usage.over_budget(self._daily_budget)
+
+    async def _recall(self, key: tuple[object, ...]) -> Optional[list[dict[str, object]]]:
+        """The stored search for this key (Firestore), or None."""
+        if self._stored is None:
+            return None
+        return await asyncio.to_thread(self._stored.get, key)
+
+    def _keep(self, key: tuple[object, ...], kind: str, items: list[dict[str, object]], *,
+              spot: Optional[str] = None, types: Optional[list[str]] = None) -> None:
+        """Store a live search, in the background: the answer doesn't wait for the write."""
+        if self._stored is None:
+            return
+        task = asyncio.create_task(asyncio.to_thread(self._stored.put, key, kind, items, spot=spot, types=types))
+        _storing.add(task)
+        task.add_done_callback(_storing.discard)
 
     async def autocomplete(self, text: str) -> list[LocationOption]:
         """Verified areas matching the text (_autocomplete_full), sharing a search for the same text that's
@@ -236,6 +270,8 @@ class OpenDataPlacesClient:
         hit = _autocomplete_cache.get(key)
         if hit and time.monotonic() - hit[0] < AUTOCOMPLETE_CACHE_TTL_S:
             return list(hit[1])
+        if await self._over_budget():  # past the day's Geoapify budget: Photon (free) answers alone
+            return list(await self.photon.autocomplete(text))
 
         geoapify = asyncio.create_task(self.geoapify.autocomplete_once(text))
         photon = asyncio.create_task(self.photon.autocomplete(text))
@@ -311,11 +347,15 @@ class OpenDataPlacesClient:
     async def place_area(self, place_id: str, index: int, query: str) -> Optional[ResolvedStop]:
         """Cached for a day like other lookups, so re-planning (or pricing a departure city) costs no credits."""
         key = ("area", self._config.version, place_id)
-        if (hit := _area_cache.get(key)) is not None:
+        if (hit := _area_cache.get(key)) is None and (stored := await self._recall(key)) is not None:
+            hit = [stop_from_dict(d) for d in stored]
+            _area_cache.put(key, hit)
+        if hit is not None:
             found = hit[0] if hit else None
         else:
             found = await self.geoapify.place_area(place_id, 0, "")
             _area_cache.put(key, [found] if found else [])
+            self._keep(key, "area", [stop_to_dict(found)] if found else [])
         if found is None:
             return None
         # A copy per caller: search widens a stop's area and counts its bubbles on the object.
@@ -325,10 +365,14 @@ class OpenDataPlacesClient:
 
     async def place_details(self, place_id: str) -> Optional[Place]:
         key = ("details", self._config.version, place_id)
-        if (hit := _search_cache.get(key)) is not None:
+        if (hit := _search_cache.get(key)) is None and (stored := await self._recall(key)) is not None:
+            hit = [place_from_dict(d) for d in stored]
+            _search_cache.put(key, hit)
+        if hit is not None:
             return copy.copy(hit[0]) if hit else None
         place = await self.geoapify.place_details(place_id)
         _search_cache.put(key, [copy.copy(place)] if place else [])
+        self._keep(key, "details", [place_to_dict(place)] if place else [])
         return place
 
     async def search_places(
@@ -341,8 +385,13 @@ class OpenDataPlacesClient:
                point_key(near.lat, near.lng) if near else None)
         if (hit := _search_cache.get(key)) is not None:
             return _copies(hit)
+        if (stored := await self._recall(key)) is not None:
+            places = [place_from_dict(d) for d in stored]
+            _search_cache.put(key, _copies(places))
+            return places
         places = await self._search_places(query, bounds, near)
         _search_cache.put(key, _copies(places))
+        self._keep(key, "places", [place_to_dict(p) for p in places])
         return places
 
     async def _search_places(
@@ -445,10 +494,24 @@ class OpenDataPlacesClient:
         """One Geoapify search for these types, at most `limit` places, with opening hours and fame filled in."""
         s = self._config.search
         categories = self._config.sources.geoapify_categories(included_types)
-        key = ("nearby", self._config.version, point_key(center.lat, center.lng), round(radius_km, 2),
-               tuple(categories), limit)
+        # The categories sorted: the same styles picked in another order are the same search.
+        spot = (point_key(center.lat, center.lng), round(radius_km, 2), limit)
+        key = ("nearby", self._config.version, spot[0], spot[1], tuple(sorted(categories)), limit)
         if (hit := _search_cache.get(key)) is not None:
             return _copies(hit)
+        spot_id = repr(("nearby", self._config.version) + spot)
+        if (stored := await self._recall(key)) is not None:
+            places = [place_from_dict(d) for d in stored]
+            _search_cache.put(key, _copies(places))
+            return places
+        if self._stored is not None and await self._over_budget():
+            # Past the day's credits: a spot already searched for other kinds of places answers with its places
+            # of these kinds (fewer, maybe, but no credits). Kept in memory only: a live search may replace it.
+            known = await asyncio.to_thread(self._stored.any_at, spot_id, included_types)
+            if known is not None:
+                places = [place_from_dict(d) for d in known]
+                _search_cache.put(key, _copies(places))
+                return places
         radius = min(radius_km, s.max_radius_km)
         hours = self._hours_categories(included_types)
         hours_task = (asyncio.create_task(self.tomtom.nearby(center, radius, hours))
@@ -471,6 +534,7 @@ class OpenDataPlacesClient:
             for place in places:
                 place.notability = max(place.notability, fame.get(place.wikidata or "", 0))
         _search_cache.put(key, _copies(places))
+        self._keep(key, "nearby", [place_to_dict(p) for p in places], spot=spot_id, types=included_types)
         return places
 
     def _hours_categories(self, included_types: list[str]) -> frozenset[str]:

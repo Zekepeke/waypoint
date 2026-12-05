@@ -33,7 +33,7 @@ from app.errors import (
 )
 from app.firebase import get_db
 from app.repositories import trip_versions as versions
-from app.rate_limit import limit_generation, limit_places
+from app.rate_limit import limit_day_regenerations, limit_generation, limit_places
 from app.repositories import trips as trips_repo
 from app.schemas.trips import (
     BudgetUpdate,
@@ -331,7 +331,8 @@ def get_change_store(db: FirestoreClient = Depends(get_db)) -> ChangeStore:
 
 _REGENERATE_ERRORS: dict[int | str, dict[str, object]] = {
     400: {"model": ErrorResponse}, 401: {"model": ErrorResponse}, 403: {"model": ErrorResponse},
-    404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}, 503: {"model": ErrorResponse},
+    404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}, 429: {"model": ErrorResponse},
+    503: {"model": ErrorResponse},
 }
 
 
@@ -341,6 +342,7 @@ async def preview_regenerated_day(
     day: date,
     body: Annotated[Optional[dict[str, Any]], Body()] = None,
     trip: TripOut = Depends(require_trip_role("editor")),
+    caller: UserOut = Depends(limit_day_regenerations),
     db: FirestoreClient = Depends(get_db),
     config: RecommenderConfig = Depends(get_recommender_config),
 ) -> regenerate_day.RegeneratedDayOut:
@@ -360,7 +362,7 @@ async def apply_regenerated_day(
     body: Annotated[Optional[dict[str, Any]], Body()] = None,
     trip: TripOut = Depends(require_trip_role("editor")),
     expected_version: int = Depends(require_expected_version),
-    caller: UserOut = Depends(require_profile),
+    caller: UserOut = Depends(limit_day_regenerations),
     db: FirestoreClient = Depends(get_db),
     store: ChangeStore = Depends(get_change_store),
     config: RecommenderConfig = Depends(get_recommender_config),

@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import NearbyEventsDialog, {
   CONFLICT_MESSAGE,
   NONE_MESSAGE,
+  SAMPLE_MESSAGE,
+  SAMPLE_TITLE,
   UNAVAILABLE_MESSAGE,
 } from "@/components/events/NearbyEventsDialog";
 import { ApiError, type TripEvent, type TripEventsResponse } from "@/lib/api";
@@ -44,6 +46,22 @@ beforeEach(() => {
 });
 
 describe("NearbyEventsDialog", () => {
+  it("labels sample events as samples, and only them", async () => {
+    getDayEvents.mockResolvedValue({ ...listing([OPERA]), source: "sample" });
+    open();
+    await screen.findAllByTestId("event-card");
+    expect(screen.getByRole("heading", { name: SAMPLE_TITLE })).toBeInTheDocument();
+    expect(screen.getByText(SAMPLE_MESSAGE)).toBeInTheDocument();
+  });
+
+  it("doesn't call live events samples", async () => {
+    getDayEvents.mockResolvedValue({ ...listing([OPERA]), source: "ticketmaster" });
+    open();
+    await screen.findAllByTestId("event-card");
+    expect(screen.getByRole("heading", { name: "Events nearby" })).toBeInTheDocument();
+    expect(screen.queryByText(SAMPLE_MESSAGE)).not.toBeInTheDocument();
+  });
+
   it("lists the day's events with their time (or Time TBA), venue, type, price and ticket link", async () => {
     getDayEvents.mockResolvedValue(listing([OPERA, FESTIVAL]));
     open();

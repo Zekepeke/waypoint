@@ -26,6 +26,7 @@ from app.repositories import trips as trips_repo, users as users_repo
 from app.schemas.trips import TripCreate
 from app.schemas.users import UserOut
 from app.services.places import PlacesService
+from app.services.shared_view import ANCHOR
 from app.services.weather import WeatherService
 from app.services.wikipedia import WikipediaService
 from app.tests.conftest import make_user
@@ -254,7 +255,9 @@ def test_a_signed_out_visitor_opens_every_trip_and_nothing_is_written(
     assert body["plan"]["status"] == "complete"
     assert len(body["plan"]["days"]) == len(trip.days)
     assert sum(len(d["activities"]) for d in body["plan"]["days"]) == build.visit_count(trip)
-    assert [d["date"] for d in body["plan"]["days"]] == [d.isoformat() for d in build.day_dates(trip)]
+    # A visitor sees the days as Day 1, Day 2...: their dates moved to start on shared_view.ANCHOR, in order.
+    assert [d["date"] for d in body["plan"]["days"]] == [
+        (ANCHOR + (d - trip.start)).isoformat() for d in build.day_dates(trip)]
     if trip.trip_type == "road_trip":
         assert body["route"] and len(body["route"]["stops"]) == len(trip.stops)
     else:
