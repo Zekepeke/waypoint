@@ -65,10 +65,29 @@ class DemoSeedError(RuntimeError):
     pass
 
 
+# Names a geocoder may give one country by, all compared after _country_key. Geoapify says "United States of
+# America", Photon "United States"; an option carries no country code, so its description's last part is matched.
+_COUNTRY_ALIASES = (
+    frozenset({"united states", "united states of america", "usa", "us"}),
+    frozenset({"united kingdom", "united kingdom of great britain and northern ireland", "uk", "great britain"}),
+)
+
+
+def _country_key(country: str) -> str:
+    plain = " ".join(country.replace(".", "").lower().split())
+    return next((min(names) for names in _COUNTRY_ALIASES if plain in names), plain)
+
+
+def _in_country(option: LocationOption, country: str) -> bool:
+    last = option.description.rsplit(",", 1)[-1]
+    return _country_key(last) == _country_key(country)
+
+
 def pick_city(options: list[LocationOption], demo: DemoTrip) -> LocationOption:
-    """The search's option for the demo's city: named exactly that, in that country (the first such)."""
+    """The search's option for the demo's city: named exactly that, in that country (the first such), whichever of
+    its names the geocoder gives the country ("United States", "United States of America", "USA"...)."""
     for option in options:
-        if option.name.lower() == demo.city.lower() and option.description.endswith(demo.country):
+        if option.name.strip().lower() == demo.city.lower() and _in_country(option, demo.country):
             return option
     found = ", ".join(o.description for o in options) or "nothing"
     raise DemoSeedError(f"The location search has no {demo.city} in {demo.country} (it found {found}).")

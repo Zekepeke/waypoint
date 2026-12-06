@@ -315,3 +315,27 @@ def test_the_example_trip_needs_its_city_in_the_search() -> None:
                               types=["city"])]
     with pytest.raises(demo.DemoSeedError, match="no Chicago in United States"):
         demo.pick_city(options, demo.DEMO)
+
+
+@pytest.mark.parametrize("country", ["United States of America", "United States", "USA", "U.S.A.", "US"])
+def test_the_example_trip_finds_its_city_whatever_the_geocoder_calls_the_country(country: str) -> None:
+    from app.premade import demo
+    from recommendation_system.domain import LocationOption
+
+    # what Geoapify answered for "Chicago" on the real project: the suburb, then the city
+    options = [
+        LocationOption(place_id="heights", name="Chicago Heights", description=f"Chicago Heights, IL, {country}",
+                       types=["city"]),
+        LocationOption(place_id="chicago", name="Chicago", description=f"Chicago, IL, {country}", types=["city"]),
+        LocationOption(place_id="ontario", name="Chicago", description="Chicago, Ontario, Canada", types=["city"]),
+    ]
+    assert demo.pick_city(options, demo.DEMO).place_id == "chicago"
+
+
+def test_the_example_trip_wont_take_its_city_from_another_country() -> None:
+    from app.premade import demo
+    from recommendation_system.domain import LocationOption
+
+    options = [LocationOption(place_id="x", name="Chicago", description="Chicago, Ontario, Canada", types=["city"])]
+    with pytest.raises(demo.DemoSeedError, match="no Chicago in United States"):
+        demo.pick_city(options, demo.DEMO)
