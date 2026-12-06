@@ -50,6 +50,7 @@ import {
   type PlanDay,
   type PlanDayEdit,
   type SuggestionVote,
+  type Pace,
   type TripPlanResponse,
   type TripRouteResult,
   type TripResponse,
@@ -184,6 +185,8 @@ import {
   type TripPlanningPageProps,
 } from "@/components/planning";
 import { AssistantPanel, AssistantPlaceCard, ResizeHandles, type AssistantPanelHandle } from "@/components/assistant";
+import PlannerPanes from "@/components/planning/PlannerPanes";
+import { PhoneSheet } from "@/components/ui";
 import { changedPlaceIds, getAssistantPlace, type AssistantChangeSet, type AssistantVisitChange } from "@/lib/assistant";
 import { previewLocations } from "@/lib/changePreview";
 import { prefetchConversations } from "@/lib/assistantCache";
@@ -666,7 +669,7 @@ function TripPlanningContent({
               excludedStyles: found.excludedStyles ?? profile?.preferences?.excludedStyles,
               suggestHotels: found.suggestHotels ?? profile?.preferences?.suggestHotels,
               suggestTransport: found.suggestTransport ?? profile?.preferences?.suggestTransport,
-              pacing: (found.pacing as any) ?? profile?.preferences?.pacing,
+              pacing: (found.pacing as Pace | undefined) ?? profile?.preferences?.pacing,
               styles: found.styles ?? profile?.preferences?.styles,
             },
             tripMembers: {},
@@ -3850,12 +3853,14 @@ function TripPlanningContent({
       />
 
       {/* Main Workspace */}
-      <main className="flex-1 min-h-0 flex flex-col lg:flex-row">
-        {/* Left Stops & Suggestions Sidebar (Resizable on desktop) */}
+      {/* Below lg, an Itinerary / Map toggle shows one pane at full height (PlannerPanes). */}
+      <PlannerPanes
+        itinerary={
+        /* Left Stops & Suggestions Sidebar (Resizable on desktop) */
         <aside
           ref={sidebarRef}
           style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}
-          className={`relative order-2 lg:order-1 w-full lg:w-[var(--sidebar-width)] h-1/2 lg:h-full shrink-0 bg-panel border-t lg:border-t-0 lg:border-r border-border flex flex-col z-10 min-w-0 ${
+          className={`relative order-2 lg:order-1 w-full lg:w-[var(--sidebar-width)] h-full shrink-0 bg-panel lg:border-r border-border flex flex-col z-10 min-w-0 ${
             // Follows the pointer exactly while dragged; eases into place when reset or nudged with the keys.
             isResizingSidebar
               ? "will-change-[width]"
@@ -4606,13 +4611,13 @@ function TripPlanningContent({
                                         {/* A pinned event or booking is only removed (with its pinned item), never retimed or moved */}
                                         {canEditPlan && pinned && location.pinnedId && (
                                           <div
-                                            className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-1 shrink-0 ml-auto"
+                                            className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity flex items-center gap-1 shrink-0 ml-auto"
                                             onClick={(event) => event.stopPropagation()}
                                           >
                                             <button
                                               type="button"
                                               onClick={() => void removePinned(location.pinnedId!, location.name)}
-                                              className="text-muted hover:text-red-600 bg-surface/90 border border-border/70 p-1.5 cursor-pointer rounded-md hover:bg-surface transition-colors shadow-2xs"
+                                              className="text-muted hover:text-red-600 bg-surface/90 border border-border/70 p-1.5 cursor-pointer rounded-md hover:bg-surface transition-colors shadow-2xs [@media(pointer:coarse)]:inline-flex [@media(pointer:coarse)]:items-center [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:size-11"
                                               aria-label={`Remove ${bookingIds.has(location.pinnedId) ? "booking" : "pinned event"} ${location.name}`}
                                               title={bookingIds.has(location.pinnedId) ? "Remove this booking" : "Remove this pinned event"}
                                             >
@@ -4626,13 +4631,13 @@ function TripPlanningContent({
                                         {/* Bottom-right Corner Edit & Remove Buttons */}
                                         {canEditPlan && !pinned && (
                                           <div
-                                            className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 shrink-0 ml-auto"
+                                            className="opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity flex items-center gap-1 shrink-0 ml-auto"
                                             onClick={(event) => event.stopPropagation()}
                                           >
                                             <button
                                               type="button"
                                               onClick={() => handleEditLocation(location)}
-                                              className="text-muted hover:text-ink bg-surface/90 border border-border/70 p-1.5 cursor-pointer rounded-md hover:bg-surface transition-colors shadow-2xs"
+                                              className="text-muted hover:text-ink bg-surface/90 border border-border/70 p-1.5 cursor-pointer rounded-md hover:bg-surface transition-colors shadow-2xs [@media(pointer:coarse)]:inline-flex [@media(pointer:coarse)]:items-center [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:size-11"
                                               aria-label={`Change time of ${location.name}`}
                                               title="Change time"
                                             >
@@ -4643,7 +4648,7 @@ function TripPlanningContent({
                                             <button
                                               type="button"
                                               onClick={() => void excludeFromTrip(location)}
-                                              className="text-muted hover:text-red-600 bg-surface/90 border border-border/70 p-1.5 cursor-pointer rounded-md hover:bg-surface transition-colors shadow-2xs"
+                                              className="text-muted hover:text-red-600 bg-surface/90 border border-border/70 p-1.5 cursor-pointer rounded-md hover:bg-surface transition-colors shadow-2xs [@media(pointer:coarse)]:inline-flex [@media(pointer:coarse)]:items-center [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:size-11"
                                               aria-label={`Remove ${location.name}`}
                                               title={isGuarded(location) ? "Must-visit places stay in the plan" : "Remove from the plan"}
                                             >
@@ -5116,8 +5121,9 @@ function TripPlanningContent({
               ends at a line above the window's edge instead of running off it. */}
           <div className="hidden lg:block shrink-0 h-5 border-t border-border bg-panel" aria-hidden="true" />
         </aside>
-
-        {/* Right Map Canvas Area with Overlays */}
+        }
+        map={
+        /* Right Map Canvas Area with Overlays */
         <PlanningMapArea
           locations={mapLocations}
           diffs={preview?.diffs}
@@ -5223,7 +5229,14 @@ function TripPlanningContent({
                 )}
               </div>
               {isAddStopsOpen && !viewOnly ? (
-                <div className="w-[420px] sm:w-[480px] rounded-2xl border border-border bg-panel/95 backdrop-blur-md shadow-xl overflow-hidden flex flex-col min-h-0 max-h-full transition-all animate-in fade-in zoom-in-95 duration-150">
+                <PhoneSheet
+                  label="Additional activities"
+                  onClose={() => {
+                    setIsAddStopsOpen(false);
+                    setViewingStopId(null);
+                  }}
+                >
+                <div className="w-[420px] sm:w-[480px] max-w-[calc(100vw-4.5rem)] rounded-2xl border border-border bg-panel/95 backdrop-blur-md shadow-xl overflow-hidden flex flex-col min-h-0 max-h-full transition-all animate-in fade-in zoom-in-95 duration-150">
                   {/* Tile Header */}
                   <div className="p-3.5 border-b border-border bg-surface/50">
                     <div className="flex items-center justify-between">
@@ -5244,7 +5257,7 @@ function TripPlanningContent({
                           setIsAddStopsOpen(false);
                           setViewingStopId(null);
                         }}
-                        className="text-muted hover:text-ink p-1.5 rounded-lg hover:bg-surface transition-colors cursor-pointer shrink-0"
+                        className="text-muted hover:text-ink p-1.5 rounded-lg hover:bg-surface transition-colors cursor-pointer shrink-0 [@media(pointer:coarse)]:inline-flex [@media(pointer:coarse)]:items-center [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:size-11"
                         aria-label="Collapse additional activities menu"
                         title="Collapse menu"
                       >
@@ -5262,14 +5275,14 @@ function TripPlanningContent({
                     </div>
 
                     {/* Navigation Tabs */}
-                    <div className="flex items-center gap-1 mt-2.5 pt-2 border-t border-border/60">
+                    <div className="flex items-center gap-1 mt-2.5 pt-2 border-t border-border/60 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                       <button
                         type="button"
                         onClick={() => {
                           setAdditionalMenuTab("suggestions");
                           setViewingStopId(null);
                         }}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
                           additionalMenuTab === "suggestions"
                             ? "bg-amber text-white shadow-xs"
                             : "text-muted hover:text-ink hover:bg-surface"
@@ -5291,7 +5304,7 @@ function TripPlanningContent({
                           setAdditionalMenuTab("places");
                           setViewingStopId(null);
                         }}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
                           additionalMenuTab === "places"
                             ? "bg-amber text-white shadow-xs"
                             : "text-muted hover:text-ink hover:bg-surface"
@@ -5306,7 +5319,7 @@ function TripPlanningContent({
                           setAdditionalMenuTab("must-visit");
                           setViewingStopId(null);
                         }}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
                           additionalMenuTab === "must-visit"
                             ? "bg-amber text-white shadow-xs"
                             : "text-muted hover:text-ink hover:bg-surface"
@@ -5328,7 +5341,7 @@ function TripPlanningContent({
                           setAdditionalMenuTab("exclude");
                           setViewingStopId(null);
                         }}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
                           additionalMenuTab === "exclude"
                             ? "bg-amber text-white shadow-xs"
                             : "text-muted hover:text-ink hover:bg-surface"
@@ -5350,7 +5363,7 @@ function TripPlanningContent({
                           setAdditionalMenuTab("styles");
                           setViewingStopId(null);
                         }}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
                           additionalMenuTab === "styles"
                             ? "bg-amber text-white shadow-xs"
                             : "text-muted hover:text-ink hover:bg-surface"
@@ -5766,7 +5779,7 @@ function TripPlanningContent({
                       </div>
 
                       {/* Additional Activities List (scrollable) */}
-                      <div className="p-3 overflow-y-auto space-y-2.5 max-h-[486px] min-h-0">
+                      <div className="p-3 overflow-y-auto space-y-2.5 max-h-[486px] min-h-0 max-sm:max-h-none max-sm:flex-1">
                         {shownStops.length === 0 && (
                           <div className="text-xs text-muted text-center py-6 space-y-2">
                             <p>No activities match the selected filters.</p>
@@ -5921,15 +5934,19 @@ function TripPlanningContent({
                     </>
                   )}
                 </div>
+                </PhoneSheet>
               ) : tripId && myRole && assistantOpen ? (
-                /* The chat, and a place it linked to beside it (on narrower screens, in its place until closed) */
+                /* The chat, and a place it linked to beside it (on narrower screens, in its place until closed).
+                   On phones it's a full-screen sheet, the place filling it in the chat's place until closed. */
+                <PhoneSheet label="Trip assistant" onClose={closeAssistant}>
                 <div
                   className={`flex min-h-0 flex-1 items-start justify-end gap-2 ${assistantExpanded ? "" : "max-h-[42rem]"}`}
                 >
                   {(assistantStop ?? assistantSuggestion) && (
                     <div
                       key={assistantPlaceId}
-                      className="flex max-h-full w-80 flex-col overflow-hidden rounded-2xl border border-border bg-panel/95 shadow-xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-150 origin-top-right sm:w-96 xl:w-80"
+                      data-sheet-fill
+                      className="flex max-h-full w-80 max-w-[calc(100vw-4.5rem)] flex-col overflow-hidden rounded-2xl border border-border bg-panel/95 shadow-xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-150 origin-top-right sm:w-96 xl:w-80"
                     >
                       {assistantStop ? (
                         <AssistantPlaceCard
@@ -5959,6 +5976,7 @@ function TripPlanningContent({
                   )}
                   <div
                     ref={assistantBoxRef}
+                    data-sheet-fill
                     style={assistantSize ? {
                       width: assistantSize.width,
                       maxWidth: "calc(100vw - 5rem)",
@@ -6000,6 +6018,7 @@ function TripPlanningContent({
                     />
                   </div>
                 </div>
+                </PhoneSheet>
               ) : null}
             </div>
           )}
@@ -6071,7 +6090,8 @@ function TripPlanningContent({
           )}
           */}
         </PlanningMapArea>
-      </main>
+        }
+      />
 
 
       {isStartOpen && (

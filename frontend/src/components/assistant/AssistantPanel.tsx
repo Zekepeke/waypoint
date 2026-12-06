@@ -486,6 +486,7 @@ export default function AssistantPanel({
               type="button"
               onClick={onToggleExpanded}
               className="wp-icon-button"
+              data-sheet-hide // the phone sheet is already full screen
               aria-label={expanded ? "Make the assistant smaller" : "Make the assistant larger"}
               aria-pressed={expanded}
               title={expanded ? "Smaller" : "Larger"}

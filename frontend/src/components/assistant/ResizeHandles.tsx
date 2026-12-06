@@ -96,6 +96,7 @@ export default function ResizeHandles({ box, limits, min, onResize, onResizeEnd 
       aria-label={label}
       tabIndex={0}
       data-testid={`resize-${edge}`}
+      data-sheet-hide // nothing to resize in the phone sheet (PhoneSheet)
       className={cx(
         "absolute z-20 touch-none select-none outline-none focus-visible:bg-(--color-accent)/30 hover:bg-(--color-accent)/20",
         className,

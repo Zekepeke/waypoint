@@ -2,6 +2,8 @@
 
 import { useEffect, useRef } from "react";
 
+import { useMediaQuery } from "@/lib/useMediaQuery";
+
 import {
   DARK_FRAMES,
   FRAMES,
@@ -164,11 +166,15 @@ function measure(vh: number, pxPerUnit: number): Layout | null {
 
 const isDark = () => document.documentElement.dataset.theme === "dark";
 
+/** When the landscape stays still at the foot of the hero: reduced motion, or a phone. Matches landing.css. */
+const STILL_QUERY = "(prefers-reduced-motion: reduce), (max-width: 39.99rem)";
+
 /**
  * The sky and the ridgelines behind the whole landing page. Sits at the foot of the hero, then stays
  * pinned to the bottom of the viewport and reshapes itself scene by scene as the page scrolls.
  * In the light theme the day runs from morning to night; in the dark theme from night to morning, so the
- * sun and the moon trade places. With reduced motion it rests at the bottom of the hero and does not move.
+ * sun and the moon trade places. With reduced motion, and on phones (below 40rem, where the pinned ridges would cover
+ * the content on every screen), it rests at the bottom of the hero and does not move (STILL_QUERY; landing.css).
  */
 export default function Landscape() {
   const skyRef = useRef<HTMLDivElement>(null);
@@ -184,12 +190,19 @@ export default function Landscape() {
   const routeRef = useRef<SVGPathElement>(null);
   const haloRef = useRef<SVGCircleElement>(null);
   const stopRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  // Starts and stops the animation when the window crosses the phone width (a phone turned sideways). The query is
+  // also read directly below: on the first render this is still false, and a phone must never start animating.
+  const still = useMediaQuery(STILL_QUERY);
 
   useEffect(() => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (still || window.matchMedia(STILL_QUERY).matches) return;
     const land = landRef.current;
     const sky = skyRef.current;
     if (!land || !sky) return;
+    const ridges = [farRef.current, midRef.current, nearRef.current];
+    const route = routeRef.current;
+    const halo = haloRef.current;
+    const stops = [...stopRefs.current];
     const html = document.documentElement;
 
     const root = getComputedStyle(html);
@@ -403,8 +416,20 @@ export default function Landscape() {
       delete html.dataset.lpSky;
       html.style.removeProperty("--lp-ground");
       html.style.removeProperty("--lp-ridge-trips");
+      // Back to the landscape at rest, as it was rendered, for when it goes still (a phone turned upright again).
+      const rest = geometry(FRAMES.hero, FRAMES.hero, 0, 0, 1, 0);
+      [rest.far, rest.mid, rest.near].forEach((d, i) => {
+        ridges[i]?.setAttribute("d", d);
+        ridges[i]?.style.removeProperty("fill");
+      });
+      route?.setAttribute("d", rest.route);
+      halo?.setAttribute("cx", String(rest.stops[3][0]));
+      halo?.setAttribute("cy", String(rest.stops[3][1]));
+      stops.forEach((el, i) => {
+        if (el) el.style.top = `${(rest.stops[i][1] / VIEW_H) * 100}%`;
+      });
     };
-  }, []);
+  }, [still]);
 
   const rest = geometry(FRAMES.hero, FRAMES.hero, 0, 0, 1, 0);
 

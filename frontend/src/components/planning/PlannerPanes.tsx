@@ -21,7 +21,8 @@ const PANES: { id: PlannerPane; label: string }[] = [
 /**
  * The trip planner's workspace. From lg (64rem) the itinerary and the map sit side by side, laid out by the panes
  * themselves. Below it they'd each get half the height, too little for either, so an Itinerary / Map toggle shows
- * one at a time at full height. Both stay mounted, so the map keeps its place and the list its scroll.
+ * one at a time at full height. Both stay mounted, so the map keeps its place and the list its scroll. (The other pane
+ * is hidden by CSS, not the `hidden` attribute, which Tailwind forces off at every width.)
  */
 export default function PlannerPanes({ itinerary, map, initialPane = "itinerary" }: PlannerPanesProps) {
   const [pane, setPane] = useState<PlannerPane>(initialPane);
@@ -44,7 +45,7 @@ export default function PlannerPanes({ itinerary, map, initialPane = "itinerary"
         </div>
       </div>
       {PANES.map(({ id }) => (
-        <div key={id} id={`planner-pane-${id}`} className="wp-planner-pane" hidden={pane !== id}>
+        <div key={id} id={`planner-pane-${id}`} className="wp-planner-pane" data-shown={pane === id || undefined}>
           {id === "itinerary" ? itinerary : map}
         </div>
       ))}

@@ -31,6 +31,7 @@ import PlaceImage from "@/components/PlaceImage";
 import PlaceFacts from "@/components/PlaceFacts";
 import ShareTripModal from "@/components/planning/ShareTripModal";
 import { LogisticsChips, LogisticsTimeline } from "@/components/calendar/TripLogistics";
+import MonthAgenda from "@/components/calendar/MonthAgenda";
 import { buildTripLogistics, type CalendarLogisticsItem } from "@/lib/calendarLogistics";
 import { exportDataFromTrip, exportTrip } from "@/lib/tripExport";
 import TripPageHero, { TripBackLink } from "@/components/trip/TripPageHero";
@@ -2145,7 +2146,7 @@ function CalendarPageContent() {
                     onClick={() =>
                       setGridMonthDate(new Date(year, month - 1, 1))
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border text-xs font-semibold bg-panel hover:bg-surface-muted transition-colors cursor-pointer text-muted hover:text-ink"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border text-xs font-semibold bg-panel hover:bg-surface-muted transition-colors cursor-pointer text-muted hover:text-ink [@media(pointer:coarse)]:min-h-11"
                   >
                     ← Prev Month
                   </button>
@@ -2162,7 +2163,7 @@ function CalendarPageContent() {
                         setGridMonthDate(new Date());
                       }
                     }}
-                    className="px-2.5 py-1.5 rounded-lg border border-border text-xs font-semibold bg-surface-muted hover:bg-surface-muted/80 text-muted transition-colors cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-lg border border-border text-xs font-semibold bg-surface-muted hover:bg-surface-muted/80 text-muted transition-colors cursor-pointer [@media(pointer:coarse)]:min-h-11"
                   >
                     Jump to Trip
                   </button>
@@ -2170,15 +2171,15 @@ function CalendarPageContent() {
                     onClick={() =>
                       setGridMonthDate(new Date(year, month + 1, 1))
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border text-xs font-semibold bg-panel hover:bg-surface-muted transition-colors cursor-pointer text-muted hover:text-ink"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border text-xs font-semibold bg-panel hover:bg-surface-muted transition-colors cursor-pointer text-muted hover:text-ink [@media(pointer:coarse)]:min-h-11"
                   >
                     Next Month →
                   </button>
                 </div>
               </div>
 
-              {/* Month Grid Card */}
-              <div className="wp-trip-surface overflow-hidden">
+              {/* Month Grid Card (on phones, the agenda below instead: seven columns are too narrow to read) */}
+              <div className="wp-trip-surface overflow-hidden max-sm:hidden">
                 {/* Weekday Column Headers */}
                 <div className="grid grid-cols-7 border-b border-border bg-surface-muted/60 text-center py-2.5 text-xs font-bold text-muted uppercase tracking-wider">
                   <div>Sun</div>
@@ -2285,6 +2286,18 @@ function CalendarPageContent() {
                   })}
                 </div>
               </div>
+              <MonthAgenda
+                className="sm:hidden"
+                days={cells.flatMap((cell) => (cell.isCurrentMonth && cell.tripDay ? [cell.tripDay] : []))}
+                selectedDayNumber={selectedDayNumber}
+                logisticsOn={logisticsOn}
+                formatTime={formatTime}
+                onOpenDay={(dayNumber) => {
+                  setSelectedDayNumber(dayNumber);
+                  setViewMode("day");
+                }}
+                onOpenItem={setSelectedItemId}
+              />
             </div>
           );
         })()}

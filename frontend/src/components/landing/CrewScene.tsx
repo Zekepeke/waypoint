@@ -36,7 +36,8 @@ export default function CrewScene() {
   useScrollProgress(
     sectionRef,
     (p, el) => {
-      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      // Reduced motion and phones (where the landscape is still too, Landscape.tsx) show the cards as they end up.
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce), (max-width: 39.99rem)").matches;
       const e = reduce ? 1 : Math.max(0, Math.min(1, (p - 0.12) / 0.33));
       el.style.setProperty("--lp-enter", e.toFixed(3));
       const done = e > 0.9;

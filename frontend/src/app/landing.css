@@ -67,7 +67,8 @@ html[data-theme-fade] body { transition-property: background-color, color, borde
 .lp-trust svg { flex: none; color: var(--color-success); }
 
 @media (max-width: 39.99rem) {
-  .lp-hero { padding-bottom: 16rem; }
+  /* As tall as its content: the still ridges (12.5rem high at their 700px minimum width) close it. */
+  .lp-hero { min-height: 0; padding-bottom: 12.5rem; }
   .lp-hero-type { padding-top: var(--space-5); }
   .lp-hero-top { align-items: center; }
   .lp-switch { position: static; align-self: center; gap: var(--space-2); }
@@ -429,6 +430,12 @@ button.lp-pin:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .lp-credits { color: var(--color-on-dark-muted); }
 .lp-credits a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .lp-credits a:hover { color: var(--color-on-dark); }
+/* On phones the credits fold behind a disclosure (PhotoCredits.tsx); wider screens show the line as it is. */
+.lp-credits-fold { display: none; }
+.lp-credits-summary { width: fit-content; min-height: 2.75rem; display: flex; align-items: center; color: var(--color-on-dark-muted); cursor: pointer; }
+.lp-credits-summary:hover { color: var(--color-on-dark); }
+.lp-credits-summary:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.lp-credits-fold .lp-credits { margin: 0; }
 
 @media (max-width: 63.99rem) {
   .lp-crew-grid { grid-template-columns: minmax(0, 1fr); max-width: 30rem; }
@@ -462,20 +469,30 @@ html[data-lp-sky='light'] .lp-cta .wp-button--secondary:hover { background: var(
 .lp-stage + .wp-footer .wp-logo { color: var(--color-on-dark); }
 .lp-stage + .wp-footer .site-footer-note { color: var(--color-on-dark-muted); }
 
-/* ---------- Reduced motion: nothing follows the scroll; the ridges rest at the foot of the hero ---------- */
-@media (prefers-reduced-motion: reduce) {
-  html { scroll-behavior: auto; }
+/* ---------- The still landscape: reduced motion, and phones (Landscape.tsx STILL_QUERY) ----------
+   Nothing follows the scroll: no sky, sun or moon, and the ridges rest once at the foot of the hero instead of staying
+   pinned over the content. The scenes stop leaving room for them, and cards show without waiting for a reveal. */
+@media (prefers-reduced-motion: reduce), (max-width: 39.99rem) {
   .lp-stage { --lp-land-trips: 0vh !important; --lp-land-planner: 0vh !important; --lp-land-crew: 0vh !important; --lp-land-night: 0vh !important; }
   .lp-sky { display: none; }
   /* At rest the land sits at the foot of the hero: its fills run far below the drawing (so a lifted land never shows sky), which here would spill over the shelf, so they are clipped at the hero's edge. */
   .lp-land { position: absolute; overflow: hidden; }
+  /* The land is wider than a phone (min-width 700px, centred): cut at the hero's sides so the page doesn't scroll
+     sideways. Clip, not hidden, so the search dropdowns can still open past the hero's foot. */
+  .lp-hero { overflow-x: clip; }
   .lp-crew { background: var(--color-sun-subtle); }
   .lp-cta { min-height: 0; background: var(--color-surface-inverse); }
+  .lp-post { opacity: 1; transform: none; }
+}
+
+/* ---------- Reduced motion: no animations either ---------- */
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
   .lp-tile, .lp-swap, .lp-detail, .lp-assist, .lp-pin, .lp-assist-chat .wp-bubble, .lp-assist-place, .lp-typing span { animation: none; }
   .lp-leg-mask { animation: none; stroke-dashoffset: 0; }
   .lp-cursor { display: none; }
   .lp-switch-knob, .lp-switch-face, .lp-switch-face::after { transition: none; animation: none !important; }
-  .lp-post { opacity: 1; transform: none; transition: none; }
+  .lp-post { transition: none; }
   .lp-tour-step-body, .lp-tour-num, .lp-post-link, .lp-post-img, .lp-crew-result, .lp-member, .lp-app-body { transition: none; }
   .lp-post-link:hover { transform: none; }
 }
@@ -505,3 +522,19 @@ html[data-lp-sky='light'] .lp-cta .wp-button--secondary:hover { background: var(
 
 /* The credit chip shares the photo's foot with the length chip, so it leaves room for it. */
 .lp-post-photo .wp-card-credit { max-width: calc(100% - 6.5rem); }
+
+/* ---------- Phones: every scene as tall as its content ----------
+   With the landscape still (above), nothing needs to be kept clear for the ridges: no full-screen heights, no room
+   held at the bottom of a scene, just the page's rhythm between sections. */
+@media (max-width: 39.99rem) {
+  .lp-shelf { height: auto; padding: var(--space-12) 0; }
+  /* Swiping the row and the next card peeking in say it scrolls; the dotted route under it only took room. */
+  .lp-shelf-progress { display: none; }
+  .lp-tour { min-height: 0; padding: var(--space-12) var(--lp-gutter); scroll-margin-top: var(--lp-nav-h); }
+  .lp-crew { padding: var(--space-12) 0; }
+  .lp-cta { padding: var(--space-16) 0; }
+  .lp-credits--wide { display: none; }
+  .lp-credits-fold { display: block; }
+  /* The page's last strip: clear of the home indicator on phones that have one. */
+  .lp-credits-bar { padding-bottom: calc(var(--space-4) + env(safe-area-inset-bottom)); }
+}
