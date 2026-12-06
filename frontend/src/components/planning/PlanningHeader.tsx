@@ -373,9 +373,10 @@ export default function PlanningHeader({
       </div>
 
       {/* Row 2: Top Bar Horizontal Day Navigation Bar. Fixed height: if picking a day changed it, the map below would
-          resize, and each resize blanks the map until it redraws (the day-switch flicker). */}
+          resize, and each resize blanks the map until it redraws (the day-switch flicker). On a touch screen the bar
+          and its buttons are a fingertip (44px) tall. */}
       {dayItems && dayItems.length > 0 && (
-        <div className="w-full h-10 shrink-0 px-3 sm:px-5 flex items-center gap-6 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden scroll-smooth select-none bg-panel">
+        <div className="w-full h-10 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:*:min-h-11 shrink-0 px-3 sm:px-5 flex items-center gap-6 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden scroll-smooth select-none bg-panel">
           <button
             type="button"
             onClick={() => onSelectDay?.(null)}

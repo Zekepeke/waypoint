@@ -10,8 +10,8 @@
 
 /* The page's column: the same width and gutters on every trip page. */
 .wp-trip-page { width: 100%; max-width: 72rem; margin-inline: auto; padding: 1.5rem 1rem 3rem; display: flex; flex-direction: column; gap: 1.5rem; }
-@media (min-width: 640px) { .wp-trip-page { padding-inline: 1.5rem; } }
-@media (min-width: 768px) { .wp-trip-page { padding: 2rem 2rem 4rem; } }
+@media (min-width: 40rem) { .wp-trip-page { padding-inline: 1.5rem; } }
+@media (min-width: 48rem) { .wp-trip-page { padding: 2rem 2rem 4rem; } }
 .wp-trip-page--wide { max-width: 90rem; }
 .wp-trip-page--narrow { max-width: 56rem; }
 
@@ -42,9 +42,9 @@
 
 /* The hero's padding, and a shorter one for pages whose tools need the room (the calendar). */
 .wp-trip-hero { padding: 2rem 1.5rem; }
-@media (min-width: 640px) { .wp-trip-hero { padding: 2.5rem 2.5rem; } }
+@media (min-width: 40rem) { .wp-trip-hero { padding: 2.5rem 2.5rem; } }
 .wp-trip-hero--compact { padding: 1.5rem 1.5rem; }
-@media (min-width: 640px) { .wp-trip-hero--compact { padding: 1.75rem 2rem; } }
+@media (min-width: 40rem) { .wp-trip-hero--compact { padding: 1.75rem 2rem; } }
 .wp-trip-hero--compact .wp-trip-hero-title { font-size: clamp(1.6rem, 3vw, 2.4rem); }
 .wp-trip-hero-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-top: 1rem; font-size: var(--font-size-body-sm); opacity: 0.92; }
 /* Secondary actions on the photo: outlined in the light text color. */

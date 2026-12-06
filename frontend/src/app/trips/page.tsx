@@ -24,6 +24,7 @@ import LengthFilter from "@/components/browse/LengthFilter";
 import { Button, Card, Input, Modal, Toast } from "@/components/ui";
 import { takeFlashMessage } from "@/lib/flashMessage";
 import { routes } from "@/lib/routes";
+import { useSelectedTabInView } from "@/lib/useSelectedTabInView";
 import { BROWSE_REGIONS, MAX_TRIP_DAYS, styleLabel, tripRegions } from "@/lib/browseFilters";
 
 type SubFilter = "all" | "planned" | "finished" | "created" | "shared";
@@ -157,6 +158,7 @@ export default function TripsPage() {
   const [trips, setTrips] = useState<SavedTrip[]>(() => readCachedTripList<SavedTrip>(firebaseUser?.uid) ?? []);
   const [loading, setLoading] = useState<boolean>(true);
   const [subFilter, setSubFilter] = useState<SubFilter>("all");
+  const tabStripRef = useSelectedTabInView<HTMLDivElement>(subFilter);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [region, setRegion] = useState<string>("all");
   const [minDays, setMinDays] = useState<number>(1);
@@ -209,22 +211,24 @@ export default function TripsPage() {
   }
 
   const router = useRouter();
-  const prefetchTimer = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  // Hover timers by trip: a Map kept for the page's life (not render state, and not a ref, which the handlers below
+  // couldn't be passed to from render).
+  const [prefetchTimers] = useState(() => new Map<string, ReturnType<typeof setTimeout>>());
 
   function handleMouseEnterTrip(tripId: string) {
-    if (prefetchTimer.current.has(tripId)) return;
+    if (prefetchTimers.has(tripId)) return;
     const timer = setTimeout(() => {
-      prefetchTimer.current.delete(tripId);
+      prefetchTimers.delete(tripId);
       void prefetchTripWorkspace(tripId);
     }, 600);
-    prefetchTimer.current.set(tripId, timer);
+    prefetchTimers.set(tripId, timer);
   }
 
   function handleMouseLeaveTrip(tripId: string) {
-    const timer = prefetchTimer.current.get(tripId);
+    const timer = prefetchTimers.get(tripId);
     if (timer) {
       clearTimeout(timer);
-      prefetchTimer.current.delete(tripId);
+      prefetchTimers.delete(tripId);
     }
   }
 
@@ -241,7 +245,7 @@ export default function TripsPage() {
     try {
       // A card drawn from the saved list can be renamed before the fresh list (which carries each trip's version,
       // sent with the edit) is in: wait for it.
-      if (currentTripVersion(tripId) === undefined) await listRefresh.current;
+      if (currentTripVersion(tripId) === undefined) await inFlight.get("list");
       const updated = await updateTripName(tripId, name);
       setName(updated.name || name);
       renameSharedTripWorkspace(tripId, updated.name || name);
@@ -285,8 +289,9 @@ export default function TripsPage() {
   const userId = firebaseUser?.uid;
   // Bumped when an invite is accepted, so the trip it opens up is fetched right away.
   const [reloadKey, setReloadKey] = useState(0);
-  // The list fetch in flight (it never rejects), for an edit that needs what it brings back.
-  const listRefresh = useRef<Promise<void>>(Promise.resolve());
+  // The list fetch in flight (it never rejects), for an edit that needs what it brings back. Held in a Map kept for
+  // the page's life, as prefetchTimers is: a ref couldn't be read by the rename handler passed from render.
+  const [inFlight] = useState(() => new Map<"list", Promise<void>>());
 
   // Fetch from Firestore via backend API once auth has settled, and again when the user changes
   useEffect(() => {
@@ -422,7 +427,7 @@ export default function TripsPage() {
       }
     }
 
-    listRefresh.current = fetchTrips();
+    inFlight.set("list", fetchTrips());
     return () => {
       cancelled = true;
     };
@@ -617,7 +622,7 @@ export default function TripsPage() {
           </div>
         </div>
 
-        <div className="wp-segmented max-w-full overflow-x-auto" role="tablist" aria-label="Which trips to show">
+        <div ref={tabStripRef} className="wp-segmented wp-segmented--scroll" role="tablist" aria-label="Which trips to show">
           {TABS.map((t) => (
             <button
               key={t.id}

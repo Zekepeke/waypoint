@@ -6,5 +6,7 @@ export { default as Input, Textarea } from "@/components/ui/Input";
 export type { InputProps, TextareaProps } from "@/components/ui/Input";
 export { default as Modal } from "@/components/ui/Modal";
 export type { ModalProps } from "@/components/ui/Modal";
+export { default as PhoneSheet } from "@/components/ui/PhoneSheet";
+export type { PhoneSheetProps } from "@/components/ui/PhoneSheet";
 export { default as Toast } from "@/components/ui/Toast";
 export type { ToastProps } from "@/components/ui/Toast";

@@ -116,7 +116,7 @@ export default function LengthFilter({ min, max, onChange, className = "" }: {
           type="text"
           inputMode="numeric"
           maxLength={2}
-          className="wp-control w-10! min-h-0! px-1! py-1! text-center text-sm"
+          className="wp-control w-10! min-h-0! px-1! py-1! text-center text-sm [@media(pointer:coarse)]:min-h-11! [@media(pointer:coarse)]:w-11! [@media(pointer:coarse)]:text-base"
           aria-label="Shortest trip, days (type)"
           value={typed[0] ?? String(range[0])}
           onChange={(e) => type(0, e.target.value)}
@@ -129,7 +129,7 @@ export default function LengthFilter({ min, max, onChange, className = "" }: {
           type="text"
           inputMode="numeric"
           maxLength={2}
-          className="wp-control w-10! min-h-0! px-1! py-1! text-center text-sm"
+          className="wp-control w-10! min-h-0! px-1! py-1! text-center text-sm [@media(pointer:coarse)]:min-h-11! [@media(pointer:coarse)]:w-11! [@media(pointer:coarse)]:text-base"
           aria-label="Longest trip, days (type)"
           value={typed[1] ?? String(range[1])}
           onChange={(e) => type(1, e.target.value)}

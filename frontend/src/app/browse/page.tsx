@@ -20,6 +20,7 @@ import {
 } from "@/lib/api";
 import { filtersFromParams, filtersToParams, planTripUrl } from "@/lib/browseCollections";
 import { routes } from "@/lib/routes";
+import { useSelectedTabInView } from "@/lib/useSelectedTabInView";
 import {
   BROWSE_REGIONS,
   BUDGET_BANDS,
@@ -385,6 +386,7 @@ function BrowseTripsContent() {
   const [filtersSlot, setFiltersSlot] = useState<HTMLDivElement | null>(null);
   const [pickedTab, setPickedTab] = useState<Tab | null>(fromUrl.tab);
   const tab: Tab = pickedTab ?? (signedIn ? "suggested" : "curated");
+  const tabStripRef = useSelectedTabInView<HTMLDivElement>(tab);
   const tabs: { id: Tab; label: string }[] = [
     { id: "suggested", label: "Suggested for You" },
     { id: "collections", label: "Collections" },
@@ -459,7 +461,7 @@ function BrowseTripsContent() {
       </div>
 
       {/* The same switch as My Trips had between its trips and the curated ones. */}
-      <div className="wp-segmented max-w-full overflow-x-auto" role="tablist" aria-label="Which trips to show">
+      <div ref={tabStripRef} className="wp-segmented wp-segmented--scroll" role="tablist" aria-label="Which trips to show">
         {tabs.map((t) => (
           <button
             key={t.id}

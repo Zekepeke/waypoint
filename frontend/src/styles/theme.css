@@ -167,6 +167,9 @@
   --focus-ring: 0 0 0 3px var(--color-focus);
   --route-line: var(--color-highlight);
 }
+/* On touch screens every control is at least a fingertip (44px) tall: the small control height grows to the medium
+   one, so .wp-button--sm, .wp-segment and .wp-icon-button follow without changing on a mouse. */
+@media (pointer: coarse) { :root { --control-height-sm: var(--control-height-md); } }
 
 /*
  * Dark theme. Only the landing page (and its auth modal routes) sets data-theme="dark" on <html>, from the
@@ -311,7 +314,7 @@
 .wp-chip-scroller::-webkit-scrollbar { display: none; }
 /* Browse Trips & My Trips: the heading, search, tabs and filters on a panel, as the app's cards are. */
 .wp-browse-top, .wp-trips-top { min-width: 0; padding: var(--space-6); border: var(--border-line) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); }
-@media (min-width: 768px) { .wp-browse-top, .wp-trips-top { padding: var(--space-8); } }
+@media (min-width: 48rem) { .wp-browse-top, .wp-trips-top { padding: var(--space-8); } }
 .wp-chip:hover { background: var(--color-surface); }
 .wp-chip[aria-pressed='true'], .wp-chip[aria-selected='true'] { background: var(--color-text-primary); color: var(--color-background); }
 /* An include / exclude pill (IncludeExcludeChip): a .wp-chip with ✓ and ✕ beside its name. */
@@ -1349,3 +1352,39 @@ html[data-lp-sky='dark']:not([data-theme='dark']) .wp-navbar--landing .wp-accoun
 @media (prefers-reduced-motion: reduce) {
   .wp-slideshow-stage, .wp-slideshow-image, .wp-slideshow-caption { animation: none; }
 }
+
+/* Touch screens: chips and tabs reach a fingertip's 44px too (buttons and segments do through --control-height-sm). */
+@media (pointer: coarse) {
+  .wp-chip, .wp-tab { min-height: var(--control-height-md); }
+  .wp-chip { display: inline-flex; align-items: center; }
+}
+
+/* The trip planner's workspace (PlannerPanes). From lg the itinerary and the map sit side by side, as the panes
+   themselves lay out (their wrappers take no box). Below lg a .wp-segmented toggle shows one of them at full height. */
+.wp-planner { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.wp-planner-toggle { display: flex; justify-content: center; padding: var(--space-2) var(--space-4); border-bottom: var(--border-hairline) solid var(--color-border); background: var(--color-surface); }
+.wp-planner-toggle .wp-segmented { width: min(100%, 20rem); }
+.wp-planner-toggle .wp-segment { flex: 1; }
+.wp-planner-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.wp-planner-pane[hidden] { display: none; }
+@media (min-width: 64rem) {
+  .wp-planner { flex-direction: row; }
+  .wp-planner-toggle { display: none; }
+  .wp-planner-pane, .wp-planner-pane[hidden] { display: contents; }
+}
+
+/* A panel that fills the screen on phones (PhoneSheet): the trip assistant and Additional Activities, which are
+   cards over the map on wider screens. Whatever it holds fills it; sizes set for the card (width, resizing) give way. */
+.wp-sheet { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); background: var(--color-surface); animation: wp-sheet-in var(--duration-modal) var(--ease-enter); }
+.wp-sheet > *, .wp-sheet [data-sheet-fill] { flex: 1; width: 100% !important; max-width: none !important; height: auto !important; max-height: none !important; min-height: 0; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; }
+.wp-sheet > * { align-items: stretch !important; }
+.wp-sheet [data-sheet-fill][hidden] { display: none; }
+.wp-sheet [data-sheet-hide] { display: none !important; }
+@keyframes wp-sheet-in { from { transform: translateY(1.5rem); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .wp-sheet { animation: none; } }
+
+/* A segmented tab strip with more tabs than a phone fits: it scrolls sideways (useSelectedTabInView keeps the
+   selected one in view) and its segments keep their width instead of squeezing. */
+.wp-segmented--scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+.wp-segmented--scroll::-webkit-scrollbar { display: none; }
+.wp-segmented--scroll .wp-segment { flex: none; }
