@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -18,11 +19,12 @@ DEFAULT_TIMEOUT_S = 12.0
 
 
 class IgnavError(Exception):
-    """Raised when an Ignav API call fails."""
+    """Raised when an Ignav API call fails. `host` is the host called (never the key), for the call's log line."""
 
-    def __init__(self, message: str, status_code: Optional[int] = None) -> None:
+    def __init__(self, message: str, status_code: Optional[int] = None, host: Optional[str] = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.host = host
 
 
 class IgnavClient:
@@ -63,6 +65,7 @@ class IgnavClient:
             raise IgnavError("Ignav API key is not configured.", status_code=401)
 
         url = f"{self.base_url}{path}"
+        host = urlsplit(url).hostname
         headers = self._headers()
 
         async def _do(client: httpx.AsyncClient) -> httpx.Response:
@@ -76,15 +79,19 @@ class IgnavClient:
                     res = await _do(client)
 
             if res.status_code in (401, 403):
-                raise IgnavError("Ignav API authentication failed. Verify your X-Api-Key.", status_code=res.status_code)
+                raise IgnavError("Ignav API authentication failed. Verify your X-Api-Key.",
+                                 status_code=res.status_code, host=host)
             if res.status_code == 429:
-                raise IgnavError("Ignav API rate limit exceeded.", status_code=429)
+                raise IgnavError("Ignav API rate limit exceeded.", status_code=429, host=host)
             if res.status_code >= 400:
-                raise IgnavError(f"Ignav API returned HTTP {res.status_code}: {res.text}", status_code=res.status_code)
+                raise IgnavError(f"Ignav API returned HTTP {res.status_code}: {res.text}",
+                                 status_code=res.status_code, host=host)
 
             return res.status_code, res.json()
         except httpx.RequestError as exc:
-            raise IgnavError(f"Ignav network request failed: {exc}") from exc
+            # httpx's network errors often have no message of their own (a ReadTimeout, a ConnectError): name the type.
+            detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+            raise IgnavError(f"Ignav network request failed: {detail}", host=host) from exc
 
     async def search_round_trip(
         self,
