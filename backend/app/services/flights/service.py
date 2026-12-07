@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 import logging
 import os
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 from app.schemas.flights import FlightRouteResponse, FlightRouteResult
 from app.services.duffel.client import DuffelClient, get_duffel_client
 from app.services.flights.airports import resolve_city_iata
+from app.services.flights.call_log import log_fallback, route_text
 from app.services.flights.duffel_provider import is_seaplane_flight, search_duffel_flights
 from app.services.flights.ignav import IgnavClient, get_ignav_client
 from app.services.flights.nearby_search import search_flight_with_nearby_expansion
@@ -57,6 +59,39 @@ def keep_best_options(options: list[FlightRouteResult]) -> list[FlightRouteResul
     return kept
 
 
+# Airport pairs one search may try, the direct pair and the nearby-airport pairs together, whichever providers are
+# configured. Each pair is at most one Ignav call and one Duffel offer search, so a search makes at most
+# MAX_PAIRS_PER_SEARCH of each.
+MAX_PAIRS_PER_SEARCH = 6
+
+
+@dataclass
+class SearchBudget:
+    """One search's airport pairs so far, shared by the pairs it tries."""
+
+    route: str
+    max_pairs: int = MAX_PAIRS_PER_SEARCH
+    pairs: int = 0
+    _cap_logged: bool = False
+
+    def use_pair(self) -> bool:
+        """Count a pair about to reach the providers; False (nothing to search) once the search has used its pairs."""
+        if self.pairs >= self.max_pairs:
+            return False
+        self.pairs += 1
+        return True
+
+    def exhausted(self) -> bool:
+        """Whether the search has used all its pairs. Asked when the search would try another, so the cap is logged
+        (once) only when it actually cuts the search short."""
+        if self.pairs < self.max_pairs:
+            return False
+        if not self._cap_logged:
+            self._cap_logged = True
+            log_fallback("pairs", "none", self.route, f"pair_cap_reached pairs={self.pairs}")
+        return True
+
+
 async def _search_single_pair(
     departure_city: str,
     destination_city: str,
@@ -67,8 +102,10 @@ async def _search_single_pair(
     dest_iata: Optional[str] = None,
     ignav: Optional[IgnavClient] = None,
     duffel: Optional[DuffelClient] = None,
+    budget: Optional[SearchBudget] = None,
 ) -> FlightRouteResponse:
-    """Execute direct flight search for a single city pair using the 2-tier flight system."""
+    """Execute direct flight search for a single city pair using the 2-tier flight system. With a `budget`, a pair past
+    the search's MAX_PAIRS_PER_SEARCH reaches no provider."""
     duffel_c = duffel or get_duffel_client()
     ignav_c = ignav or get_ignav_client()
 
@@ -78,11 +115,19 @@ async def _search_single_pair(
     if not dest_iata:
         dest_iata = await resolve_city_iata(destination_city, duffel_c)
 
+    route = route_text(origin_iata, dest_iata)
     if not origin_iata or not dest_iata or origin_iata == dest_iata:
+        log_fallback("pair", "none", route, "unresolved_or_same_airport")
         return FlightRouteResponse(
             has_flight=False,
             fallback_reason=f"Could not resolve airport IATA codes for {departure_city!r} -> {destination_city!r}",
         )
+
+    # Only a pair that reaches a provider counts: with neither configured, a pair costs nothing.
+    reaches_a_provider = ignav_c.is_configured or duffel_c.is_configured
+    if budget is not None and reaches_a_provider and not budget.use_pair():
+        budget.exhausted()  # logs the cap, if it hasn't been
+        return FlightRouteResponse(has_flight=False, fallback_reason="The search's airport pair limit was reached")
 
     # Format dates
     dep_str = departure_date.isoformat() if isinstance(departure_date, date) else str(departure_date or "")
@@ -94,7 +139,7 @@ async def _search_single_pair(
         ret_str = ret_str.split("T")[0]
 
     # --- Tier 1: Try Ignav API ---
-    if ignav_c.is_configured:
+    if ignav_c.is_configured and dep_str:
         try:
             logger.info("Tier 1: Searching flights via Ignav for %s -> %s", origin_iata, dest_iata)
             ignav_options: list[FlightRouteResult] = []
@@ -129,8 +174,14 @@ async def _search_single_pair(
                     provider="ignav",
                 )
             logger.info("Tier 1 (Ignav) returned 0 flights; proceeding to Tier 2 fallback")
+            log_fallback("ignav", "duffel", route, "no_offers")
         except Exception as exc:
             logger.warning("Tier 1 (Ignav) flight search failed or rate-limited: %r; falling back to Tier 2 (Duffel)", exc)
+            log_fallback("ignav", "duffel", route, f"error:{type(exc).__name__}")
+    elif not ignav_c.is_configured:
+        log_fallback("ignav", "duffel", route, "not_configured")
+    elif not dep_str:
+        log_fallback("ignav", "duffel", route, "no_departure_date")
 
     # --- Tier 2: Try Duffel API ---
     if duffel_c.is_configured:
@@ -161,11 +212,15 @@ async def _search_single_pair(
                     provider="duffel",
                 )
             logger.info("Tier 2 (Duffel) returned 0 flights")
+            # search_duffel_flights answers [] on a failed call too; its flight_call line has the status.
+            log_fallback("duffel", "none", route, "no_offers")
         except Exception as exc:
             logger.warning("Tier 2 (Duffel) flight search failed: %r", exc)
+            log_fallback("duffel", "none", route, f"error:{type(exc).__name__}")
 
     elif not duffel_c.is_configured:
         logger.warning("Tier 2 (Duffel) skipped: DUFFEL_API_TOKEN is not set")
+        log_fallback("duffel", "none", route, "not_configured")
 
     # --- Tier 3: No live flights found on either provider ---
     return FlightRouteResponse(
@@ -195,6 +250,7 @@ async def get_flight_route_2tier(
     duffel = duffel_client or get_duffel_client()
     ignav = ignav_client or get_ignav_client()
     geo_key = geoapify_key or os.getenv("GEOAPIF_API_KEY") or os.getenv("GEOAPIFY_API_KEY")
+    budget = SearchBudget(route=f"{departure_city!r}->{destination_city!r}")
 
     async def _pair_runner(
         departure_city: str,
@@ -216,6 +272,7 @@ async def get_flight_route_2tier(
             dest_iata=dest_iata,
             ignav=ignav,
             duffel=duffel,
+            budget=budget,
         )
 
     if not expand_nearby:
@@ -235,4 +292,6 @@ async def get_flight_route_2tier(
         preferred_airline=preferred_airline,
         search_single_pair_fn=_pair_runner,
         geoapify_key=geo_key,
+        duffel_client=duffel,
+        should_stop=budget.exhausted,
     )

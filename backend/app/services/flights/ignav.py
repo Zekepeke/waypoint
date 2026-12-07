@@ -9,6 +9,7 @@ from recommendation_system.budget.pricing import to_usd
 from app.config import get_settings
 from app.schemas.flights import AirportLocation, FlightRouteResult, FlightSegment
 from app.services.flights.airports import get_airport_location
+from app.services.flights.call_log import log_call, route_text
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,12 @@ class IgnavClient:
         }
 
     async def _request(self, method: str, path: str, json_body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        return (await self._request_with_status(method, path, json_body))[1]
+
+    async def _request_with_status(
+        self, method: str, path: str, json_body: Optional[dict[str, Any]] = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """The call's HTTP status and its JSON body; raises IgnavError (with the status, when there was one)."""
         if not self.is_configured:
             raise IgnavError("Ignav API key is not configured.", status_code=401)
 
@@ -75,7 +82,7 @@ class IgnavClient:
             if res.status_code >= 400:
                 raise IgnavError(f"Ignav API returned HTTP {res.status_code}: {res.text}", status_code=res.status_code)
 
-            return res.json()
+            return res.status_code, res.json()
         except httpx.RequestError as exc:
             raise IgnavError(f"Ignav network request failed: {exc}") from exc
 
@@ -96,9 +103,8 @@ class IgnavClient:
             "return_date": return_date,
             "cabin_class": cabin_class,
         }
-        res = await self._request("POST", "/fares/round-trip", json_body=body)
-        itineraries = list(res.get("itineraries") or [])
-        return parse_ignav_itineraries(itineraries, origin, destination, preferred_airline=preferred_airline)
+        return await self._search("round_trip", "/fares/round-trip", body, origin, destination, preferred_airline,
+                                  dates=f"{departure_date}..{return_date}")
 
     async def search_one_way(
         self,
@@ -115,15 +121,42 @@ class IgnavClient:
             "departure_date": departure_date,
             "cabin_class": cabin_class,
         }
-        res = await self._request("POST", "/fares/one-way", json_body=body)
+        return await self._search("one_way", "/fares/one-way", body, origin, destination, preferred_airline,
+                                  dates=departure_date)
+
+    async def _search(
+        self,
+        op: str,
+        path: str,
+        body: dict[str, Any],
+        origin: str,
+        destination: str,
+        preferred_airline: Optional[str],
+        *,
+        dates: str,
+    ) -> list[FlightRouteResult]:
+        """One fare search, logged with its status and how many itineraries Ignav answered with."""
+        route = route_text(origin.upper(), destination.upper())
+        try:
+            status, res = await self._request_with_status("POST", path, json_body=body)
+        except Exception as exc:
+            log_call("ignav", op, route, getattr(exc, "status_code", None), 0, dates=dates, error=exc)
+            raise
         itineraries = list(res.get("itineraries") or [])
+        log_call("ignav", op, route, status, len(itineraries), dates=dates)
         return parse_ignav_itineraries(itineraries, origin, destination, preferred_airline=preferred_airline)
 
     async def get_booking_link(self, ignav_id: str) -> Optional[str]:
         """Retrieve booking link for an itinerary using its unique ignav_id."""
         try:
-            res = await self._request("POST", "/fares/booking-links", json_body={"ignav_id": ignav_id})
+            try:
+                status, res = await self._request_with_status("POST", "/fares/booking-links",
+                                                              json_body={"ignav_id": ignav_id})
+            except Exception as exc:
+                log_call("ignav", "booking_link", ignav_id, getattr(exc, "status_code", None), 0, error=exc)
+                raise
             links = res.get("links") or res.get("booking_links") or []
+            log_call("ignav", "booking_link", ignav_id, status, len(links) if isinstance(links, list) else 0)
             if isinstance(links, list) and links:
                 first = links[0]
                 if isinstance(first, str):

@@ -29,6 +29,8 @@ export interface CalendarLogisticsItem {
   detail?: string | null;
   durationText?: string | null;
   priceUsd?: number | null;
+  /** The price is Waypoint's estimate, not a fare (a flight leg no provider had). */
+  priceEstimated?: boolean;
 }
 
 export interface LogisticsInputs {
@@ -103,6 +105,7 @@ function flightItems(
         detail: [seg.airline || flight.airline, seg.flightNumber].filter(Boolean).join(" "),
         durationText: seg.duration || null,
         priceUsd: i === 0 ? flight.priceUsd ?? null : null,
+        priceEstimated: Boolean(flight.estimated),
       };
     });
   }
@@ -116,6 +119,7 @@ function flightItems(
       detail: [flight.airline, flight.flightNumber].filter(Boolean).join(" "),
       durationText: flight.durationText || null,
       priceUsd: flight.priceUsd ?? null,
+      priceEstimated: Boolean(flight.estimated),
     },
   ];
 }

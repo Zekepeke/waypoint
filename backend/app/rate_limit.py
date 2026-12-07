@@ -100,6 +100,12 @@ def limit_places_optional(
     return caller
 
 
+def limit_flight_search(request: Request, caller: UserOut, settings: Settings) -> None:
+    """A trip's flight search (Ignav and Duffel, and the airports near each end) counts as one place/route lookup,
+    per user or, for guests, per IP. Called only when a search actually runs, not when stored flights are served."""
+    places_window.hit(_client_key(request, caller), settings.places_requests_per_minute)
+
+
 def limit_photos_optional(
     request: Request,
     caller: UserOut = Depends(optional_profile),

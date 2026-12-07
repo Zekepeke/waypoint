@@ -138,3 +138,18 @@ describe("buildTripLogistics with imported bookings", () => {
     expect(home.get("2026-06-04")?.map((i) => i.title)).toEqual(["Flight LAX → ORD"]);
   });
 });
+
+describe("an estimated flight in the calendar", () => {
+  it("marks its price as an estimate, and a real fare's as not", () => {
+    const leg = [{ from: ORD, to: LAX, dep: "2026-06-01T08:05:00", arr: "2026-06-01T10:40:00" }];
+    const estimated = buildTripLogistics({
+      dates: DATES, tripType: "destination", destinationName: "Los Angeles, CA",
+      homeFlight: { ...flight(leg), isLive: false, provider: "estimate", estimated: true },
+    });
+    expect(estimated.get("2026-06-01")?.[0]).toMatchObject({ priceUsd: 420, priceEstimated: true });
+
+    const real = buildTripLogistics({ dates: DATES, tripType: "destination", destinationName: "Los Angeles, CA",
+                                      homeFlight: flight(leg) });
+    expect(real.get("2026-06-01")?.[0]).toMatchObject({ priceUsd: 420, priceEstimated: false });
+  });
+});

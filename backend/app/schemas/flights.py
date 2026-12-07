@@ -23,6 +23,11 @@ _AIRLINE_WORDS = re.compile(r"\b(airlines?|airways|air lines|inc|co)\b\.?")
 
 NO_ALLOWED_FLIGHT = "Every flight found is on an airline you chose to avoid"
 FLIGHTS_OFF = "Flight suggestions are turned off for this trip"
+# The airline of a leg Waypoint estimated (no flight found for it): not an airline anyone flies.
+ESTIMATED_AIRLINE = "Estimated flight"
+# What estimated legs were called before they were marked (trips saved then still hold them): "Waypoint Air WP215".
+_LEGACY_ESTIMATED_AIRLINE = "waypoint air"
+_LEGACY_ESTIMATED_NUMBER = re.compile(r"^WP\d+$")
 
 
 _AIRLINE_ALIASES = {"ana": "all nippon"}  # what the trip form offers, as providers name it
@@ -86,9 +91,24 @@ class FlightRouteResult(_CamelModel):
     # Set on the way out (FlightRouteResponse.for_traveler): whether it's on one of the traveler's preferred
     # airlines. None when they prefer none.
     preferred: Optional[bool] = None
-    provider: Optional[str] = None  # "ignav" or "duffel"
+    provider: Optional[str] = None  # "ignav" or "duffel"; "estimate" for one Waypoint estimated (see `estimated`)
     nearby_origin_used: Optional[str] = None
     nearby_destination_used: Optional[str] = None
+    # Waypoint's own estimate, not a fare from a provider: some leg had no flight found (or no price), so its price
+    # and times are guesses. Never live, nothing to book.
+    estimated: bool = False
+
+    @model_validator(mode="after")
+    def _mark_legacy_estimate(self) -> "FlightRouteResult":
+        """A route saved before estimates were marked: its estimated legs are "Waypoint Air" with "WP###" numbers."""
+        if not self.estimated and any(
+            s.airline.strip().lower() == _LEGACY_ESTIMATED_AIRLINE and _LEGACY_ESTIMATED_NUMBER.match(s.flight_number)
+            for s in self.segments
+        ):
+            self.estimated = True
+            self.is_live = False
+            self.provider = "estimate"
+        return self
 
     @model_validator(mode="before")
     @classmethod

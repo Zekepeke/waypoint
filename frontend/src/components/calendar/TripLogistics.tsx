@@ -69,7 +69,9 @@ export function LogisticsTimeline({ items }: { items: CalendarLogisticsItem[] })
                 <p className="mt-1 text-xs text-muted">
                   {item.detail}
                   {item.detail && item.priceUsd ? " · " : ""}
-                  {item.priceUsd ? `$${Math.round(item.priceUsd).toLocaleString("en-US")}` : ""}
+                  {item.priceUsd
+                    ? `${item.priceEstimated ? "Est. " : ""}$${Math.round(item.priceUsd).toLocaleString("en-US")}`
+                    : ""}
                 </p>
               )}
             </div>

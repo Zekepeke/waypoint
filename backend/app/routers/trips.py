@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Annotated, Literal, Optional, TypeVar
+from typing import TYPE_CHECKING, Annotated, Callable, Literal, Optional, TypeVar
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
@@ -20,11 +20,12 @@ from app.dependencies import (
     require_profile,
     require_trip_role,
 )
-from app.errors import ErrorResponse, TripNotFound, TripTooShort
+from app.errors import ErrorResponse, RateLimited, TripNotFound, TripTooShort
 from app.firebase import get_db
 from app.repositories.trip_versions import mutate_trip
 from app.premade import featured as featured_trips
-from app.rate_limit import limit_location_reads, limit_location_updates, limit_places_optional
+from app.config import Settings, get_settings
+from app.rate_limit import limit_location_reads, limit_location_updates, limit_places_optional, limit_flight_search
 from app.schemas.flights import FlightRouteResponse, SideTripFlights
 from app.schemas.hotels import HotelSearchResponse, HotelSelectRequest, StayHotels, StayHotelSelect, TripStayHotels
 from app.services.hotels import drop_excluded_hotels, search_destination_hotels
@@ -353,6 +354,7 @@ def _flight_id(f: FlightRouteResult) -> str:
     summary="Get live flight route between departure city and destination using Ignav (Duffel fallback)",
 )
 async def get_flight_route_preview(
+    request: Request,
     origin: Annotated[Optional[str], Query(description="Departure city name")] = None,
     destination: Annotated[Optional[str], Query(description="Destination city name")] = None,
     departure_date: Annotated[Optional[date], Query(description="Departure date (YYYY-MM-DD)")] = None,
@@ -362,20 +364,25 @@ async def get_flight_route_preview(
                                                              description="Preferred airlines")] = None,
     excluded_airlines: Annotated[Optional[list[str]], Query(alias="excludedAirlines",
                                                             description="Airlines to avoid")] = None,
+    caller: UserOut = Depends(require_profile),
+    settings: Settings = Depends(get_settings),
 ) -> FlightRouteResponse:
-    """Fetch live flight route, options and waypoints for destination trips via 2-tier Ignav/Duffel system."""
+    """Fetch live flight route, options and waypoints for destination trips via 2-tier Ignav/Duffel system.
+    Signed-in callers only; a search counts against the same lookup limit as a trip's flight search (429 past it)."""
     preferred = preferred_airlines or ([airline] if airline else [])
     resp = await _flight_route_preview(origin, destination, departure_date, return_date,
-                                       preferred[0] if preferred else None)
+                                       preferred[0] if preferred else None,
+                                       count_search=lambda: limit_flight_search(request, caller, settings))
     return resp.for_traveler(preferred, excluded_airlines or [])
 
 
 async def _flight_route_preview(
     origin: Optional[str], destination: Optional[str], departure_date: Optional[date], return_date: Optional[date],
-    airline: Optional[str],
+    airline: Optional[str], count_search: Callable[[], object] = lambda: None,
 ) -> FlightRouteResponse:
     if not origin or not destination:
         return FlightRouteResponse(has_flight=False, fallback_reason="Origin or destination city missing")
+    count_search()  # raises RateLimited past the caller's limit: nothing searched
 
     try:
         flight = await get_destination_flight_route(
@@ -436,22 +443,27 @@ class FlightSelectRequest(BaseModel):
     summary="Get live flight route for a saved destination trip",
 )
 async def get_trip_flight_route(
+    request: Request,
     refresh: Annotated[bool, Query(description="Force re-querying flight providers instead of cached trip plan")] = False,
     trip: TripOut = Depends(require_trip_role("viewer")),
     caller: UserOut = Depends(optional_profile),
     db: FirestoreClient = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> FlightRouteResponse:
     """Fetch live flight route, airport locations and waypoints for a saved destination trip.
     Checks the trip plan first to avoid redundant external API calls unless refresh=true (owners and editors only:
     it spends provider quota and replaces the stored options and the selection). Flights on the trip's avoided
-    airlines are left out of the answer (every option found is stored)."""
-    resp = await _trip_flight_route(refresh, trip, caller, db)
+    airlines are left out of the answer (every option found is stored). A search counts against the caller's
+    lookup limit (429 past it); serving what's stored doesn't."""
+    resp = await _trip_flight_route(refresh, trip, caller, db,
+                                    count_search=lambda: limit_flight_search(request, caller, settings))
     return _as_seen_by(caller, trip, resp.for_traveler(trip.preferences.preferred_airlines,
                                                        trip.preferences.excluded_airlines))
 
 
 async def _trip_flight_route(
     refresh: bool, trip: TripOut, caller: UserOut, db: FirestoreClient,
+    count_search: Callable[[], object] = lambda: None,
 ) -> FlightRouteResponse:
     trip_id = trip.id
     if refresh:
@@ -492,6 +504,7 @@ async def _trip_flight_route(
         if not departure or not dest_cities:
             return FlightRouteResponse(has_flight=False, fallback_reason="Departure or destination city missing")
         airline = getattr(trip.preferences, "preferred_airline", None)
+        count_search()  # raises RateLimited past the caller's limit: nothing searched
 
         if len(dest_cities) > 1:
             flight = await get_multi_destination_flight_route(
@@ -559,7 +572,20 @@ async def _trip_flight_route(
                 logger.warning("Could not persist flightRoute into trip plan for %s: %r", trip_id, store_err)
 
             return resp
-        return FlightRouteResponse(has_flight=False, fallback_reason="No live flights found or unconfigured")
+        none_found = FlightRouteResponse(has_flight=False, fallback_reason="No live flights found or unconfigured")
+        # Kept as the trip's answer when it had no flight before either (its reason brought up to date); a flight it
+        # already has isn't replaced by finding none this time.
+        stored_route = trip.flight_route if isinstance(trip.flight_route, FlightRouteResponse) else None
+        if stored_route is None or not stored_route.has_flight:
+            try:
+                db.collection("trips").document(trip_id).set(
+                    {"flightRoute": none_found.model_dump(by_alias=True, mode="json", exclude={"trip_version"})},
+                    merge=True)
+            except Exception as store_err:
+                logger.warning("Could not persist flightRoute into trip plan for %s: %r", trip_id, store_err)
+        return none_found
+    except RateLimited:
+        raise
     except Exception as exc:
         logger.warning("Error fetching trip flight route for %s: %r", trip_id, exc)
         return FlightRouteResponse(has_flight=False, fallback_reason=str(exc))

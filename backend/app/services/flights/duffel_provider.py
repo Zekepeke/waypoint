@@ -9,6 +9,7 @@ from recommendation_system.budget.pricing import to_usd
 from app.schemas.flights import AirportLocation, FlightRouteResult, FlightSegment
 from app.services.duffel.client import DuffelClient, get_duffel_client
 from app.services.flights.airports import get_airport_location
+from app.services.flights.call_log import log_call, route_text
 
 logger = logging.getLogger(__name__)
 
@@ -290,10 +291,18 @@ async def search_duffel_flights(
         }
     }
 
+    route = route_text(origin_iata, dest_iata)
+    dates = dep_date.isoformat() + (f"..{ret_date.isoformat()}" if ret_date else "")
+    op = "round_trip" if len(slices) > 1 else "one_way"
     try:
-        res = await duffel.post("/air/offer_requests", json=body)
+        try:
+            status, res = await duffel.request_with_status("POST", "/air/offer_requests", json=body)
+        except Exception as exc:
+            log_call("duffel", op, route, getattr(exc, "status_code", None), 0, dates=dates, error=exc)
+            raise
         data = res.get("data", {})
         offers = data.get("offers", [])
+        log_call("duffel", op, route, status, len(offers) if isinstance(offers, list) else 0, dates=dates)
         if not isinstance(offers, list):
             return []
         return parse_duffel_offers(offers, departure_city, destination_city, preferred_airline=preferred_airline)

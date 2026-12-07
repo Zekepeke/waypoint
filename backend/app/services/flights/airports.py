@@ -5,9 +5,12 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
+import unicodedata
 from typing import Any, Optional
 
 from app.schemas.flights import AirportLocation
+from app.services.flights.call_log import log_call
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +20,9 @@ AIRPORT_CODES_DOCUMENT = "airport_codes"
 
 _firestore_db: Optional[Any] = None
 _sync_lock = asyncio.Lock()
+# Saves still running: the event loop keeps only a weak reference to a task, so one nobody holds can be collected
+# before it writes.
+_pending_saves: set[asyncio.Task[None]] = set()
 _initialized = False
 
 # Default starter set of verified city-to-IATA mappings
@@ -188,6 +194,59 @@ _DEFAULT_CITY_IATA: dict[str, str] = {
     "cabo san lucas": "SJD",
     "puerto vallarta": "PVR",
     "san jose costa rica": "SJO",
+    # Central America and the Caribbean. A country stands for its main international airport only where there is
+    # one clear one.
+    "guatemala city": "GUA",
+    "guatemala": "GUA",
+    "antigua guatemala": "GUA",
+    "belize city": "BZE",
+    "belize": "BZE",
+    "san salvador": "SAL",
+    "el salvador": "SAL",
+    "costa rica": "SJO",
+    "havana": "HAV",
+    "san juan": "SJU",
+    "punta cana": "PUJ",
+    "nassau": "NAS",
+    "montego bay": "MBJ",
+    # Mexico: Tulum and Playa del Carmen are flown to through Cancún.
+    "tulum": "CUN",
+    "playa del carmen": "CUN",
+    "guadalajara": "GDL",
+    "oaxaca": "OAX",
+    # South America
+    "bogota": "BOG",
+    "medellin": "MDE",
+    "cartagena": "CTG",
+    "lima": "LIM",
+    "cusco": "CUZ",
+    "quito": "UIO",
+    "buenos aires": "EZE",
+    "rio de janeiro": "GIG",
+    "sao paulo": "GRU",
+    # Elsewhere, often asked for
+    "reykjavik": "KEF",
+    "istanbul": "IST",
+    "marrakech": "RAK",
+    "cairo": "CAI",
+    "cape town": "CPT",
+    "bali": "DPS",
+    "denpasar": "DPS",
+    "hanoi": "HAN",
+    "ho chi minh city": "SGN",
+    # Places in the premade trips that are flown to through a nearby city's airport
+    "kyoto": "KIX",
+    "amalfi": "NAP",
+    "siena": "FLR",
+    "sintra": "LIS",
+    "santa monica": "LAX",
+    "yosemite valley": "FAT",
+    "tulsa": "TUL",
+    "oklahoma city": "OKC",
+    "amarillo": "AMA",
+    "great smoky mountains national park": "TYS",
+    "gatlinburg": "TYS",
+    "knoxville": "TYS",
 }
 
 # Default details (name, coordinates, city) for major airports
@@ -377,6 +436,37 @@ _DEFAULT_AIRPORT_DETAILS: dict[str, dict[str, Any]] = {
     "SIN": {"name": "Singapore Changi Airport", "city": "Singapore", "lat": 1.3644, "lng": 103.9915, "is_hub": True},
     "BKK": {"name": "Suvarnabhumi Airport", "city": "Bangkok", "lat": 13.6900, "lng": 100.7501, "is_hub": True},
     "DXB": {"name": "Dubai International Airport", "city": "Dubai", "lat": 25.2532, "lng": 55.3657, "is_hub": True},
+    "GUA": {"name": "La Aurora International Airport", "city": "Guatemala City", "lat": 14.5833, "lng": -90.5275, "is_hub": True},
+    "BZE": {"name": "Philip S. W. Goldson International Airport", "city": "Belize City", "lat": 17.5391, "lng": -88.3082},
+    "SAL": {"name": "El Salvador International Airport", "city": "San Salvador", "lat": 13.4409, "lng": -89.0557, "is_hub": True},
+    "HAV": {"name": "José Martí International Airport", "city": "Havana", "lat": 22.9892, "lng": -82.4091},
+    "SJU": {"name": "Luis Muñoz Marín International Airport", "city": "San Juan", "lat": 18.4394, "lng": -66.0018, "is_hub": True},
+    "PUJ": {"name": "Punta Cana International Airport", "city": "Punta Cana", "lat": 18.5674, "lng": -68.3634},
+    "NAS": {"name": "Lynden Pindling International Airport", "city": "Nassau", "lat": 25.0390, "lng": -77.4662},
+    "MBJ": {"name": "Sangster International Airport", "city": "Montego Bay", "lat": 18.5037, "lng": -77.9134},
+    "GDL": {"name": "Guadalajara International Airport", "city": "Guadalajara", "lat": 20.5218, "lng": -103.3112},
+    "OAX": {"name": "Oaxaca International Airport", "city": "Oaxaca", "lat": 16.9999, "lng": -96.7266},
+    "BOG": {"name": "El Dorado International Airport", "city": "Bogotá", "lat": 4.7016, "lng": -74.1469, "is_hub": True},
+    "MDE": {"name": "José María Córdova International Airport", "city": "Medellín", "lat": 6.1645, "lng": -75.4231},
+    "CTG": {"name": "Rafael Núñez International Airport", "city": "Cartagena", "lat": 10.4424, "lng": -75.5130},
+    "LIM": {"name": "Jorge Chávez International Airport", "city": "Lima", "lat": -12.0219, "lng": -77.1143, "is_hub": True},
+    "CUZ": {"name": "Alejandro Velasco Astete International Airport", "city": "Cusco", "lat": -13.5357, "lng": -71.9388},
+    "UIO": {"name": "Mariscal Sucre International Airport", "city": "Quito", "lat": -0.1292, "lng": -78.3575},
+    "EZE": {"name": "Ministro Pistarini International Airport", "city": "Buenos Aires", "lat": -34.8222, "lng": -58.5358, "is_hub": True},
+    "GIG": {"name": "Rio de Janeiro/Galeão International Airport", "city": "Rio de Janeiro", "lat": -22.8100, "lng": -43.2506, "is_hub": True},
+    "GRU": {"name": "São Paulo/Guarulhos International Airport", "city": "São Paulo", "lat": -23.4356, "lng": -46.4731, "is_hub": True},
+    "KEF": {"name": "Keflavík International Airport", "city": "Reykjavik", "lat": 63.9850, "lng": -22.6056},
+    "IST": {"name": "Istanbul Airport", "city": "Istanbul", "lat": 41.2753, "lng": 28.7519, "is_hub": True},
+    "RAK": {"name": "Marrakesh Menara Airport", "city": "Marrakech", "lat": 31.6069, "lng": -8.0363},
+    "CAI": {"name": "Cairo International Airport", "city": "Cairo", "lat": 30.1219, "lng": 31.4056, "is_hub": True},
+    "CPT": {"name": "Cape Town International Airport", "city": "Cape Town", "lat": -33.9715, "lng": 18.6021},
+    "DPS": {"name": "Ngurah Rai International Airport", "city": "Denpasar", "lat": -8.7482, "lng": 115.1675},
+    "HAN": {"name": "Noi Bai International Airport", "city": "Hanoi", "lat": 21.2212, "lng": 105.8072, "is_hub": True},
+    "SGN": {"name": "Tan Son Nhat International Airport", "city": "Ho Chi Minh City", "lat": 10.8188, "lng": 106.6520, "is_hub": True},
+    "TUL": {"name": "Tulsa International Airport", "city": "Tulsa", "lat": 36.1984, "lng": -95.8881},
+    "OKC": {"name": "Will Rogers World Airport", "city": "Oklahoma City", "lat": 35.3931, "lng": -97.6007},
+    "AMA": {"name": "Rick Husband Amarillo International Airport", "city": "Amarillo", "lat": 35.2194, "lng": -101.7059},
+    "TYS": {"name": "McGhee Tyson Airport", "city": "Knoxville", "lat": 35.8110, "lng": -83.9940},
 }
 
 _city_iata_cache: dict[str, str] = {}
@@ -403,11 +493,22 @@ def get_db_client() -> Optional[Any]:
         return None
 
 
+def _fold(text: str) -> str:
+    """Lowercase, without accents: 'Cancún' and 'Cancun' are the same city."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).strip().lower()
+
+
 def _clean_city_query(name: str) -> str:
-    """Normalize city query string (e.g. 'Paris, France' -> 'paris')."""
+    """Normalize city query string (e.g. 'Paris, France' -> 'paris', 'Bogotá' -> 'bogota')."""
     if not name:
         return ""
-    return name.split(",")[0].strip().lower()
+    return _fold(name.split(",")[0])
+
+
+def _contains_words(text: str, words: str) -> bool:
+    """`words` appears in `text` as whole words ('new york' in 'new york city', but 'lima' not in 'limassol')."""
+    return bool(re.search(rf"(?<!\w){re.escape(words)}(?!\w)", text))
 
 
 def _ensure_loaded() -> None:
@@ -430,7 +531,7 @@ def _ensure_loaded() -> None:
                 if isinstance(mappings, dict):
                     for k, v in mappings.items():
                         if isinstance(k, str) and isinstance(v, str):
-                            _city_iata_cache[k.lower()] = v.upper()
+                            _city_iata_cache[_fold(k)] = v.upper()
                 if isinstance(airports, dict):
                     for k, v in airports.items():
                         if isinstance(k, str) and isinstance(v, dict):
@@ -483,11 +584,11 @@ def get_stored_city_iata(city_name: str) -> Optional[str]:
 
     # Fallback: check cached airport details for matching city or airport name
     for iata_cand, details in list(_airport_details_cache.items()) + list(_DEFAULT_AIRPORT_DETAILS.items()):
-        c = (details.get("city") or "").lower().strip()
-        n = (details.get("name") or "").lower().strip()
-        if c and (clean == c or clean in c or c in clean):
+        c = _fold(details.get("city") or "")
+        n = _fold(details.get("name") or "")
+        if c and (clean == c or _contains_words(c, clean) or _contains_words(clean, c)):
             return iata_cand
-        if n and (clean in n or n in clean):
+        if n and (_contains_words(n, clean) or _contains_words(clean, n)):
             return iata_cand
 
     return None
@@ -516,7 +617,9 @@ def save_city_iata(city_name: str, iata: str, airport_info: Optional[dict[str, A
     if changed:
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(_save_async(updates))
+            task = loop.create_task(_save_async(updates))
+            _pending_saves.add(task)
+            task.add_done_callback(_pending_saves.discard)
         except RuntimeError:
             _save_to_firebase_sync(updates)
 
@@ -609,8 +712,14 @@ async def resolve_city_iata(
     if duffel_client is not None and getattr(duffel_client, "is_configured", False):
         try:
             logger.info("Resolving cold city %r via Duffel Places suggestions API", city_name)
-            res = await duffel_client.get("/places/suggestions", params={"query": cleaned})
+            try:
+                status, res = await duffel_client.request_with_status(
+                    "GET", "/places/suggestions", params={"query": cleaned})
+            except Exception as exc:
+                log_call("duffel", "places_lookup", cleaned, getattr(exc, "status_code", None), 0, error=exc)
+                raise
             data = res.get("data", [])
+            log_call("duffel", "places_lookup", cleaned, status, len(data) if isinstance(data, list) else 0)
             if isinstance(data, list) and data:
                 # 1. Prefer city / metro code (public commercial airports only)
                 for place in data:

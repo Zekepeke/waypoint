@@ -149,10 +149,19 @@ async def test_get_destination_flight_route_success():
         assert len(route.segments) == 1
 
 
+def test_preview_flight_route_endpoint_needs_a_signed_in_caller():
+    # It spends provider quota, and nothing a guest sees calls it.
+    assert TestClient(app).get("/trips/flight-route", params={"origin": "Chicago", "destination": "Paris"}).status_code == 401
+
+
 def test_preview_flight_route_endpoint_fallback():
     client = TestClient(app)
-    # Missing origin & destination should return hasFlight: false
-    res = client.get("/trips/flight-route")
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile()
+    try:
+        # Missing origin & destination should return hasFlight: false
+        res = client.get("/trips/flight-route")
+    finally:
+        app.dependency_overrides.clear()
     assert res.status_code == 200
     data = res.json()
     assert data["hasFlight"] is False
@@ -178,6 +187,7 @@ def test_preview_flight_route_endpoint_with_mocked_service():
         segments=[],
     )
 
+    app.dependency_overrides[dependencies.require_profile] = lambda: make_profile()
     with patch("app.routers.trips.get_destination_flight_route", new=AsyncMock(return_value=mock_result)):
         res = client.get(
             "/trips/flight-route",
@@ -187,6 +197,7 @@ def test_preview_flight_route_endpoint_with_mocked_service():
                 "departure_date": "2026-07-01",
             },
         )
+        app.dependency_overrides.clear()
         assert res.status_code == 200
         data = res.json()
         assert data["hasFlight"] is True

@@ -72,6 +72,7 @@ def generic_flight(flight: FlightRouteResult) -> FlightRouteResult:
         stops=flight.stops,
         waypoints=flight.waypoints,
         is_live=flight.is_live,
+        estimated=flight.estimated,
     )
 
 

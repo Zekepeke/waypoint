@@ -3,8 +3,9 @@ import logging
 import re
 from typing import Any, Optional, Union
 
-from app.schemas.flights import AirportLocation, FlightRouteResult, FlightSegment
+from app.schemas.flights import ESTIMATED_AIRLINE, AirportLocation, FlightRouteResult, FlightSegment
 from app.services.duffel.client import DuffelClient, DuffelError, get_duffel_client
+from app.services.flights.call_log import log_fallback
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,9 @@ async def get_destination_flight_route(
         object.__setattr__(res.flight, "_nearby_origin_used", res.nearby_origin_used)
         object.__setattr__(res.flight, "_nearby_destination_used", res.nearby_destination_used)
         return res.flight
+    # The caller decides what "no flight" becomes (a stored has_flight=False, a geodesic line on the map).
+    log_fallback("search", "no_flight", f"{departure_city!r}->{destination_city!r}",
+                 repr(res.fallback_reason or "unknown"))
     return None
 
 
@@ -177,6 +181,11 @@ async def get_multi_destination_flight_route(
     segments: list[FlightSegment] = []
     total_price = 0.0
     total_duration_minutes = 0
+    # Whether any part of the route is Waypoint's own guess rather than a fare a provider gave: a hop with no flight
+    # found, a flight without a price, or a hop between cities with no known airport (left out). Then the whole route
+    # is an estimate, and says so (is_live=False, provider="estimate").
+    estimated = False
+    duffel = client or get_duffel_client()
 
     for idx, (from_c, to_c) in enumerate(hops):
         hop_date = dep_date + timedelta(days=round(idx * total_days / num_hops)) if idx < num_hops - 1 else ret_date
@@ -192,44 +201,50 @@ async def get_multi_destination_flight_route(
         if step_flight and step_flight.origin_airport and step_flight.destination_airport:
             orig_apt = step_flight.origin_airport
             dest_apt = step_flight.destination_airport
-            al = step_flight.airline or preferred_airline or "Waypoint Partner Air"
-            fn = step_flight.flight_number or f"WP{100 + idx * 25}"
-            dur = step_flight.duration_text or "2h 30m"
+            if step_flight.price_usd is None:
+                estimated = True
+                log_fallback("search", "estimated_price", f"{from_c!r}->{to_c!r}", f"hop_{idx}_no_fare")
             price = step_flight.price_usd or 200.0
             if step_flight.segments:
                 for sub_seg in step_flight.segments:
                     segments.append(sub_seg)
             else:
+                # A flight found without its segments: its times here are placeholders.
+                estimated = True
                 segments.append(
                     FlightSegment(
                         origin=orig_apt,
                         destination=dest_apt,
-                        airline=al,
-                        flight_number=fn,
+                        airline=step_flight.airline or ESTIMATED_AIRLINE,
+                        flight_number=step_flight.flight_number or "",
                         departing_at=hop_date.isoformat() + "T09:30:00Z",
                         arriving_at=hop_date.isoformat() + "T12:00:00Z",
-                        duration=dur,
+                        duration=step_flight.duration_text or "2h 30m",
                     )
                 )
             total_price += price
         else:
-            from_iata = await resolve_city_iata(from_c, client) or "ORD"
-            to_iata = await resolve_city_iata(to_c, client) or "CDG"
+            estimated = True
+            log_fallback("search", "estimated_hop", f"{from_c!r}->{to_c!r}", f"hop_{idx}_no_flight")
+            from_iata = await resolve_city_iata(from_c, duffel)
+            to_iata = await resolve_city_iata(to_c, duffel)
+            if not from_iata or not to_iata:
+                # No airport known at one end: nothing to draw or price (no stand-in airports in another city).
+                log_fallback("estimated_hop", "skipped", f"{from_c!r}->{to_c!r}", "unresolved_iata")
+                continue
             orig_loc = get_airport_location(from_iata)
             dest_loc = get_airport_location(to_iata)
             dist_km = haversine_km(LatLng(orig_loc.latitude, orig_loc.longitude), LatLng(dest_loc.latitude, dest_loc.longitude))
             dur_mins = max(45, int((dist_km / 800.0) * 60 + 40))
             dur_text = f"{dur_mins // 60}h {dur_mins % 60}m" if dur_mins >= 60 else f"{dur_mins}m"
             price = round(max(85.0, dist_km * 0.12 + 60.0), 2)
-            al = preferred_airline or "Waypoint Air"
-            fn = f"WP{200 + idx * 15}"
 
             segments.append(
                 FlightSegment(
                     origin=orig_loc,
                     destination=dest_loc,
-                    airline=al,
-                    flight_number=fn,
+                    airline=ESTIMATED_AIRLINE,
+                    flight_number="",
                     departing_at=hop_date.isoformat() + "T10:00:00Z",
                     arriving_at=hop_date.isoformat() + f"T{10 + dur_mins // 60:02d}:{dur_mins % 60:02d}:00Z",
                     duration=dur_text,
@@ -250,12 +265,14 @@ async def get_multi_destination_flight_route(
     tot_mins = total_duration_minutes % 60
     duration_summary = f"{tot_hours}h {tot_mins}m" if tot_hours > 0 else f"{tot_mins}m"
 
-    f_num = " / ".join(s.flight_number for s in segments[:3])
+    f_num = " / ".join(s.flight_number for s in segments[:3] if s.flight_number)
+    route_id = "_".join([segments[0].origin.iata, *(s.destination.iata for s in segments)])
     result = FlightRouteResult(
-        id=f_num.strip().replace(" ", "").upper() if f_num else None,
+        id=(f"EST_{route_id}" if estimated else (f_num.strip().replace(" ", "").upper() or route_id)),
         origin_airport=segments[0].origin,
         destination_airport=segments[-1].destination,
-        airline=preferred_airline or segments[0].airline,
+        # An estimate isn't on any airline, the traveler's preferred one included.
+        airline=segments[0].airline if estimated else (preferred_airline or segments[0].airline),
         flight_number=f_num,
         price_usd=round(total_price, 2),
         price_formatted=f"${int(total_price):,}",
@@ -263,8 +280,9 @@ async def get_multi_destination_flight_route(
         stops=len(segments) - 1,
         segments=segments,
         waypoints=waypoints,
-        is_live=True,
-        provider="duffel",
+        is_live=not estimated,
+        provider="estimate" if estimated else "duffel",
+        estimated=estimated,
     )
     return result
 

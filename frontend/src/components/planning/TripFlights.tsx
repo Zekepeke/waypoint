@@ -158,9 +158,13 @@ function FlightSummary({
                       <div className="pt-2.5 border-t border-border/50 flex items-center justify-between gap-2">
                         <div>
                           <span className="text-sm font-extrabold text-ink font-mono">
-                            {flight.priceFormatted || (flight.priceUsd ? `$${Math.round(flight.priceUsd)}` : "Live Price")}
+                            {flight.estimated
+                              ? flight.priceFormatted || (flight.priceUsd ? `$${Math.round(flight.priceUsd)}` : "-")
+                              : optionPrice(flight)}
                           </span>
-                          <span className="block text-[9px] text-muted">per traveler</span>
+                          <span className="block text-[9px] text-muted">
+                            {flight.estimated ? "Estimated price per traveler, not a fare" : "per traveler"}
+                          </span>
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
@@ -226,7 +230,13 @@ function legDate(iso: string): string {
 const city = (name: string): string => name.split(",")[0].trim();
 
 function priceText(flight: FlightRouteResult): string | null {
-  return flight.priceFormatted || (flight.priceUsd ? `$${Math.round(flight.priceUsd)}` : null);
+  const amount = flight.priceFormatted || (flight.priceUsd ? `$${Math.round(flight.priceUsd)}` : null);
+  return amount && flight.estimated ? `Est. ${amount}` : amount;
+}
+
+/** A flight's price as an option shows it: its fare, "Est." before an estimate, or "Live Price" when unpriced. */
+function optionPrice(flight: FlightRouteResult): string {
+  return priceText(flight) ?? "Live Price";
 }
 
 /** One flight in the itinerary: a row (route, when, price) that opens in place to what's below it. */
@@ -340,7 +350,7 @@ function SideLegFlight({
                   </span>
                 </span>
                 <span className="shrink-0 font-mono font-extrabold text-ink">
-                  {opt.priceFormatted || (opt.priceUsd ? `$${Math.round(opt.priceUsd)}` : "Live Price")}
+                  {optionPrice(opt)}
                 </span>
               </button>
             );
@@ -384,6 +394,9 @@ export interface MainFlightCardProps {
   /** Pick the trip's flight (owners and editors). Unset, the card only shows the flight it has: no searching for one,
    * and nothing at all when there is none (someone who can only look at the trip). */
   onFlightSelect?: (selected: FlightRouteResult) => void;
+  /** Search the providers again for the trip's flight and save what's found (owners and editors). Unset, "Search
+   * flight options" only lists the options the trip already has. */
+  onSearchFlights?: () => Promise<FlightRouteResponse>;
   /** The additional destinations' legs that have no place of their own among the days (driven, or not matched). */
   sideTripFlights?: SideTripFlights | null;
   sideLegs?: readonly SideTripLeg[];
@@ -407,8 +420,28 @@ export function MainFlightCard({
   sideLegs = [],
   sideLegPicks = {},
   onSideLegPick,
+  onSearchFlights,
 }: MainFlightCardProps) {
   const [open, setOpen] = useState(false);
+  // A search run from the card: running, or what it ended with when it found no flight (or failed).
+  const [searching, setSearching] = useState(false);
+  const [searchNote, setSearchNote] = useState<string | null>(null);
+  const searchFlights = async () => {
+    if (!onSearchFlights) {
+      setIsSwappingFlight(true);
+      return;
+    }
+    setSearching(true);
+    setSearchNote(null);
+    try {
+      const res = await onSearchFlights();
+      if (!res.hasFlight) setSearchNote("No flights were found for this route.");
+    } catch (err) {
+      setSearchNote(err instanceof Error && err.message ? err.message : "The flight search didn't go through. Try again.");
+    } finally {
+      setSearching(false);
+    }
+  };
   const [isSwappingFlight, setIsSwappingFlight] = useState(false);
   const [ownLegPicks, setOwnLegPicks] = useState<Record<number, FlightRouteResult>>({});
   const legPicks = onSideLegPick ? sideLegPicks : ownLegPicks;
@@ -570,7 +603,7 @@ export function MainFlightCard({
 
                       <div className="text-right shrink-0">
                         <span className="block font-extrabold text-ink font-mono text-sm">
-                          {opt.priceFormatted || (opt.priceUsd ? `$${Math.round(opt.priceUsd)}` : "Live Price")}
+                          {optionPrice(opt)}
                         </span>
                         <button
                           type="button"
@@ -613,11 +646,18 @@ export function MainFlightCard({
                   {canPick && (
                     <button
                       type="button"
-                      onClick={() => setIsSwappingFlight(true)}
-                      className="mt-2 px-3 py-1 text-xs font-semibold text-black bg-amber/10 hover:bg-amber/20 rounded-lg border border-amber/30 cursor-pointer inline-flex items-center gap-1"
+                      onClick={() => void searchFlights()}
+                      disabled={searching}
+                      aria-busy={searching}
+                      className="mt-2 px-3 py-1 text-xs font-semibold text-black bg-amber/10 hover:bg-amber/20 rounded-lg border border-amber/30 cursor-pointer inline-flex items-center gap-1 disabled:cursor-wait disabled:opacity-70"
                     >
-                      <span className="text-black">Search flight options</span>
+                      <span className="text-black">{searching ? "Searching flights…" : "Search flight options"}</span>
                     </button>
+                  )}
+                  {searchNote && (
+                    <p role="status" className="mt-2 text-[11px] text-muted">
+                      {searchNote}
+                    </p>
                   )}
                 </div>
               )}

@@ -105,6 +105,17 @@ class DuffelClient:
         params: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         """Execute an authenticated request against the Duffel API."""
+        return (await self.request_with_status(method, path, json=json, params=params))[1]
+
+    async def request_with_status(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: Optional[dict[str, Any]] = None,
+        params: Optional[dict[str, Any]] = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """Like request, with the response's HTTP status too (errors carry theirs in DuffelError.status_code)."""
         url = f"{self.base_url}/{path.lstrip('/')}"
         client = self._get_client()
         headers = self._headers()
@@ -140,7 +151,7 @@ class DuffelClient:
             msg = first_msg or f"Duffel API error (HTTP {response.status_code})"
             raise DuffelAPIError(msg, status_code=response.status_code, errors=errors)
 
-        return data if isinstance(data, dict) else {"data": data}
+        return response.status_code, (data if isinstance(data, dict) else {"data": data})
 
     async def get(self, path: str, *, params: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         """Perform a GET request to Duffel."""

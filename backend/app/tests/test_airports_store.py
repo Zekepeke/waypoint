@@ -89,24 +89,24 @@ def test_save_new_city_and_persist(monkeypatch):
     monkeypatch.setattr(airports, "_initialized", False)
 
     # Initial save of a new city
-    airports.save_city_iata("Reykjavik", "KEF", {
-        "name": "Keflavík International Airport",
-        "city": "Reykjavik",
-        "lat": 63.9850,
-        "lng": -22.6056,
+    airports.save_city_iata("Ushuaia", "USH", {
+        "name": "Malvinas Argentinas International Airport",
+        "city": "Ushuaia",
+        "lat": -54.8433,
+        "lng": -68.2958,
     })
 
     # Available in memory cache
-    assert airports.get_stored_city_iata("Reykjavik") == "KEF"
+    assert airports.get_stored_city_iata("Ushuaia") == "USH"
 
     # Persisted to Firebase Firestore
     saved_doc = mock_db.collections["system"]["airport_codes"]
-    assert saved_doc["cities"]["reykjavik"] == "KEF"
-    assert saved_doc["airports"]["KEF"]["city"] == "Reykjavik"
+    assert saved_doc["cities"]["ushuaia"] == "USH"
+    assert saved_doc["airports"]["USH"]["city"] == "Ushuaia"
 
     # Reset in-memory cache and verify it reloads from Firebase Firestore
     monkeypatch.setattr(airports, "_initialized", False)
-    assert airports.get_stored_city_iata("Reykjavik") == "KEF"
+    assert airports.get_stored_city_iata("Ushuaia") == "USH"
 
 
 @pytest.mark.anyio

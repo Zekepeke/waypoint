@@ -20,6 +20,7 @@ from app.services.flights.airports import (
     is_public_commercial_airport,
     resolve_city_iata,
 )
+from app.services.flights.call_log import log_fallback, route_text
 
 logger = logging.getLogger(__name__)
 
@@ -414,6 +415,8 @@ async def search_flight_with_nearby_expansion(
     geoapify_key: Optional[str] = None,
     http_client: Optional[httpx.AsyncClient] = None,
     max_radius_km: float = MAX_SEARCH_RADIUS_KM,
+    duffel_client: Optional[Any] = None,
+    should_stop: Callable[[], bool] = lambda: False,
 ) -> FlightRouteResponse:
     """Pre-flight searching expansion system:
     1. First tries direct flight search between start (departure_city) and end (destination_city) if both have airports.
@@ -424,14 +427,27 @@ async def search_flight_with_nearby_expansion(
        - Tests multiple distinct surrounding cities and aggregates their options into the response.
     3. Then tests nearby START to nearby END combinations.
     4. Past 150 km, returns no flights available.
+
+    `duffel_client` looks up the airport code of a city the built-in table and the stored codes don't have (and
+    stores it); without one such a city has no code, and its direct route is never searched.
+
+    `should_stop` is asked before each pair and each phase: once it says so (the search has used its provider calls,
+    see service.MAX_PAIRS_PER_SEARCH) no further pair is searched, and the answer is what was found by then, or none.
     """
     if not search_single_pair_fn:
         return FlightRouteResponse(has_flight=False, fallback_reason="No flight search function provided")
 
+    def stopped_at(step: str) -> FlightRouteResponse:
+        log_fallback(step, "none", route_text(orig_code, dest_code), "search_call_cap_reached")
+        return FlightRouteResponse(
+            has_flight=False,
+            fallback_reason="No flights found within the airports searched (the search's provider call limit was reached)",
+        )
+
     geo_key = geoapify_key or os.getenv("GEOAPIF_API_KEY") or os.getenv("GEOAPIFY_API_KEY")
 
-    orig_code = await resolve_city_iata(departure_city)
-    dest_code = await resolve_city_iata(destination_city)
+    orig_code = await resolve_city_iata(departure_city, duffel_client=duffel_client)
+    dest_code = await resolve_city_iata(destination_city, duffel_client=duffel_client)
 
     # Step 1: Attempt direct flight search if both locations have resolved airport codes
     if orig_code and dest_code and orig_code != dest_code:
@@ -447,6 +463,13 @@ async def search_flight_with_nearby_expansion(
         )
         if direct_res.has_flight:
             return direct_res
+        if should_stop():
+            return stopped_at("direct")
+        log_fallback("direct", "nearby_origin", route_text(orig_code, dest_code), "no_offers")
+    else:
+        # Without both airport codes no provider is called for the direct route.
+        log_fallback("direct", "nearby_origin", route_text(orig_code, dest_code),
+                     "same_airport" if orig_code and orig_code == dest_code else "unresolved_iata")
 
     logger.info(
         "Direct flight unavailable between %s and %s (orig_code=%s, dest_code=%s). Starting nearby expansion...",
@@ -472,6 +495,8 @@ async def search_flight_with_nearby_expansion(
         )
 
         for candidate in nearby_origins:
+            if should_stop():
+                break
             cand_key = candidate.city_name.lower().strip()
             if cand_key in tested_origins:
                 continue
@@ -520,6 +545,11 @@ async def search_flight_with_nearby_expansion(
                 fallback_reason=f"Direct flight unavailable from {departure_city}. Found alternative departure via {primary.nearby_origin_used or first_origin_label}.",
             )
 
+    if should_stop():
+        return stopped_at("nearby_origin")
+    log_fallback("nearby_origin", "nearby_destination", route_text(orig_code, dest_code),
+                 "no_offers" if dest_code is not None else "skipped_unresolved_destination")
+
     # Step 3 (Phase 2): Search surrounding destination cities within max_radius_km (default 165 km)
     # Tests closer and larger surrounding cities to find flights for destination
     if orig_code is not None:
@@ -536,6 +566,8 @@ async def search_flight_with_nearby_expansion(
         )
 
         for candidate in nearby_dests:
+            if should_stop():
+                break
             cand_key = candidate.city_name.lower().strip()
             if cand_key in tested_dests:
                 continue
@@ -583,6 +615,11 @@ async def search_flight_with_nearby_expansion(
                 fallback_reason=f"Direct flight unavailable to {destination_city}. Found alternative destination via {primary.nearby_destination_used or first_dest_label}.",
             )
 
+    if should_stop():
+        return stopped_at("nearby_destination")
+    log_fallback("nearby_destination", "nearby_both", route_text(orig_code, dest_code),
+                 "no_offers" if orig_code is not None else "skipped_unresolved_origin")
+
     # Step 4 (Phase 3 combo): Test nearby start to nearby destination within 165 km
     all_starts = await find_nearby_airport_cities(
         departure_city,
@@ -604,6 +641,8 @@ async def search_flight_with_nearby_expansion(
 
     for c_start in all_starts[:3]:
         for c_dest in all_dests[:3]:
+            if should_stop():
+                break
             pair_key = (c_start.iata, c_dest.iata)
             if pair_key in tested_combos:
                 continue
@@ -658,8 +697,13 @@ async def search_flight_with_nearby_expansion(
             fallback_reason=f"Found alternative route between nearby airports: {combo_orig_label} -> {combo_dest_label}.",
         )
 
+    if should_stop():
+        return stopped_at("nearby_both")
+
     # Step 5: Past 150 km -> No flights available
     logger.info("Search radius exceeded 150km without available flights; returning no flights available")
+    log_fallback("nearby_both", "none", route_text(orig_code, dest_code),
+                 f"no_offers starts={len(all_starts)} destinations={len(all_dests)}")
     return FlightRouteResponse(
         has_flight=False,
         fallback_reason=f"No flights available within {int(max_radius_km)}km of origin or destination; falling back to geodesic route",

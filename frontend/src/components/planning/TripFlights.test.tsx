@@ -66,3 +66,72 @@ describe("the flight there, to someone who can only look at the trip", () => {
     expect(screen.queryByRole("button", { name: /Search flight options|Swap Flight/ })).not.toBeInTheDocument();
   });
 });
+
+describe("searching for the flight there again", () => {
+  const open = () => userEvent.click(screen.getByRole("button", { name: "Open flight details" }));
+  const noFlight = { hasFlight: false, fallbackReason: "No flights found" };
+
+  it("runs the search, and the card shows the flight the trip now has", async () => {
+    const found = flight("Avianca", 389, { number: "AV581" });
+    const onSearchFlights = vi.fn().mockResolvedValue({ hasFlight: true, flight: found, options: [found] });
+    const { rerender } = render(
+      <MainFlightCard tripType="destination" startCityName="Chicago" destinationCityName="Guatemala City"
+                      flightResponse={noFlight} onFlightSelect={vi.fn()} onSearchFlights={onSearchFlights} />,
+    );
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Search flight options" }));
+    expect(onSearchFlights).toHaveBeenCalledTimes(1);
+    // The page saves what was found on the trip and hands it back.
+    rerender(
+      <MainFlightCard tripType="destination" startCityName="Chicago" destinationCityName="Guatemala City"
+                      flightResponse={{ hasFlight: true, flight: found, options: [found] }} onFlightSelect={vi.fn()}
+                      onSearchFlights={onSearchFlights} />,
+    );
+    expect(screen.getAllByText(/Avianca/).length).toBeGreaterThan(0);
+  });
+
+  it("says so when the search finds nothing", async () => {
+    render(
+      <MainFlightCard tripType="destination" startCityName="Chicago" destinationCityName="Guatemala City"
+                      flightResponse={noFlight} onFlightSelect={vi.fn()}
+                      onSearchFlights={vi.fn().mockResolvedValue(noFlight)} />,
+    );
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Search flight options" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("No flights were found for this route.");
+  });
+
+  it("shows why a search didn't run (too many in a minute)", async () => {
+    const tooFast = new Error("You're searching faster than we can keep up. Try again in about 20 seconds.");
+    render(
+      <MainFlightCard tripType="destination" startCityName="Chicago" destinationCityName="Guatemala City"
+                      flightResponse={noFlight} onFlightSelect={vi.fn()}
+                      onSearchFlights={vi.fn().mockRejectedValue(tooFast)} />,
+    );
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Search flight options" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(/searching faster than we can keep up/);
+  });
+});
+
+describe("a flight Waypoint estimated", () => {
+  const estimate = { ...flight("Estimated flight", 1240, { number: "" }), isLive: false, provider: "estimate",
+                     estimated: true } as const;
+
+  it("labels its price as an estimate, not a fare", async () => {
+    render(<MainFlightCard tripType="destination" startDate="2027-05-14" selectedFlight={estimate} />);
+    const row = screen.getByRole("button", { name: "Open flight details" });
+    expect(row).toHaveTextContent("Est. $1240");
+    await userEvent.click(row);
+    expect(screen.getByText("Estimated price per traveler, not a fare")).toBeInTheDocument();
+  });
+
+  it("leaves a real fare unlabeled", async () => {
+    render(<MainFlightCard tripType="destination" startDate="2027-05-14" selectedFlight={flight("Iberia", 120)} />);
+    const row = screen.getByRole("button", { name: "Open flight details" });
+    expect(row).toHaveTextContent("$120");
+    expect(row).not.toHaveTextContent("Est.");
+    await userEvent.click(row);
+    expect(screen.getByText("per traveler")).toBeInTheDocument();
+  });
+});

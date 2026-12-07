@@ -2289,10 +2289,13 @@ export interface FlightRouteResult {
   isLive: boolean;
   /** Whether it's on one of the traveler's preferred airlines (unset when they prefer none). */
   preferred?: boolean | null;
-  /** "booking": a flight the traveler booked themselves (an imported confirmation), not a suggestion. */
-  provider?: "ignav" | "duffel" | "scheduled" | "booking" | null;
+  /** "booking": a flight the traveler booked themselves (an imported confirmation), not a suggestion. "estimate": one
+   * Waypoint estimated (see `estimated`). */
+  provider?: "ignav" | "duffel" | "scheduled" | "booking" | "estimate" | null;
   nearbyOriginUsed?: string | null;
   nearbyDestinationUsed?: string | null;
+  /** Waypoint's own estimate, not a provider's fare: some leg had no flight found, so its price and times are guesses. */
+  estimated?: boolean;
 }
 
 export interface FlightRouteResponse {
@@ -2300,7 +2303,7 @@ export interface FlightRouteResponse {
   flight?: FlightRouteResult | null;
   options?: FlightRouteResult[];
   additionalSuggestions?: FlightRouteResult[];
-  provider?: "ignav" | "duffel" | "scheduled" | "booking" | null;
+  provider?: "ignav" | "duffel" | "scheduled" | "booking" | "estimate" | null;
   fallbackReason?: string | null;
   nearbyOriginUsed?: string | null;
   nearbyDestinationUsed?: string | null;

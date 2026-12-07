@@ -33,6 +33,8 @@ import {
   updateTripExcludedLocations,
   updateTripPreferences,
   selectTripFlightOption,
+  getTripFlightRoute,
+  type FlightRouteResponse,
   selectSideTripFlight,
   getTripHotels,
   getTripStayHotels,
@@ -3639,6 +3641,16 @@ function TripPlanningContent({
     }
   };
 
+  // "Search flight options" on a trip without a flight: the providers searched again and the answer saved to the
+  // trip, so one that found none when it was made (or before an airport was known) can still get its flight.
+  const searchTripFlights = async (): Promise<FlightRouteResponse> => {
+    if (!tripId) return { hasFlight: false };
+    const route = await getTripFlightRoute(tripId, true);
+    setLoadedTrip((prev) => (prev ? { ...prev, flightRoute: route } : prev));
+    if (route.hasFlight) setSelectedFlight(null);
+    return route;
+  };
+
   const showItineraryFlights = !communityView && !accessDenied && !loadFailed;
   const renderFlightLegs = (at: (beforeDayIndex: number) => boolean) => {
     if (!showItineraryFlights) return null;
@@ -4190,6 +4202,7 @@ function TripPlanningContent({
                     bookedFlights={bookedFlightRows}
                     onRemoveBooking={tripId && canEditPlan ? (itemId, title) => void removePinned(itemId, title) : undefined}
                     onFlightSelect={viewOnly ? undefined : handleFlightSelect}
+                    onSearchFlights={tripId && canEditPlan && !viewOnly ? searchTripFlights : undefined}
                     sideTripFlights={sideTripFlights}
                     sideLegs={unplacedSideLegs}
                     sideLegPicks={sideLegPicks}
