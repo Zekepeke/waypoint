@@ -45,7 +45,8 @@ import {
   type AlbumPlace,
   type PreparedAlbumPhoto,
 } from "@/lib/albumPhoto";
-import { fetchPersonalPlans, type PersonalPlan } from "@/lib/personalPlans";
+import { type PersonalPlan } from "@/lib/personalPlans";
+import { takeTripAlbum } from "@/lib/tripAlbumPrefetch";
 import { shortPlaces } from "@/lib/placeNames";
 import {
   deletePlaceReview,
@@ -370,10 +371,9 @@ function AlbumContent() {
   useEffect(() => {
     if (!tripId || !uid) return;
     let live = true;
-    Promise.all([getTripWorkspace(tripId), getTripAlbum(tripId), getTripJournal(tripId).catch(() => ({ entries: [] })),
-      getTravelState(tripId).catch(() => null), fetchPersonalPlans(tripId).catch(() => []),
-      getPlaceReviews(tripId).catch(() => null), getTripReviews(tripId).catch(() => null)])
-      .then(([w, album, notes, state, plans, placeReviews, ratings]) => {
+    // Started from My Trips on hover when it could be; else asked for now.
+    takeTripAlbum(tripId)
+      .then(({ workspace: w, album, journal: notes, travel: state, plans, placeReviews, tripReviews: ratings }) => {
         if (!live) return;
         setWorkspace(w);
         setPhotos(album.photos);

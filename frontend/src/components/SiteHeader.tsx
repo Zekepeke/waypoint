@@ -8,6 +8,7 @@ import AccountMenu from "@/components/auth/AccountMenu";
 import Logo from "@/components/Logo";
 import { useAuth } from "@/context/AuthContext";
 import { clearInvites, refreshInvites, useInvites } from "@/lib/invites";
+import { warmBrowseTab } from "@/lib/browseLoaders";
 import { prefetchTripList } from "@/lib/myTripsCache";
 import { routes } from "@/lib/routes";
 
@@ -95,14 +96,20 @@ export default function SiteHeader() {
 
   // Pointing at My Trips starts loading the trip list, so it's on its way before the click lands.
   const warmTrips = showAppLinks && pathname !== routes.myTrips ? prefetchTripList : undefined;
+  // And at Browse Trips, the tab it opens on (the traveler's suggestions when signed in, else the curated trips).
+  const warmBrowse = showAppLinks && pathname !== routes.browseTrips
+    ? () => warmBrowseTab(uid ?? null, uid ? "suggested" : "curated")
+    : undefined;
+  const warmFor = (href: string) =>
+    href === routes.myTrips ? warmTrips : href === routes.browseTrips ? warmBrowse : undefined;
   const renderLink = (item: NavItem) => (
     <Link
       key={item.href}
       className="wp-nav-link"
       href={item.href}
       aria-current={item.isActive(pathname) ? "page" : undefined}
-      {...(item.href === routes.myTrips && warmTrips
-        ? { onMouseEnter: warmTrips, onFocus: warmTrips, onTouchStart: warmTrips }
+      {...(warmFor(item.href)
+        ? { onMouseEnter: warmFor(item.href), onFocus: warmFor(item.href), onTouchStart: warmFor(item.href) }
         : {})}
     >
       {item.label}

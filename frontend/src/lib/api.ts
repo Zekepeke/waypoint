@@ -2,6 +2,7 @@ import { auth } from "@/lib/firebase";
 import type { AssistantDayDiff, AssistantFieldDiff } from "@/lib/assistant";
 
 import { API_BASE_URL } from "@/lib/apiBaseUrl";
+import { forgetBrowse } from "@/lib/browseCache";
 
 export type AuthProvider = "password" | "google.com";
 
@@ -1091,7 +1092,10 @@ export function copyTrip(
     `/trips/${encodeURIComponent(tripId)}/copy`,
     { method: "POST", body: JSON.stringify(body), timeoutMs: 30_000 },
     token,
-  ).then((copied) => ({ ...copied, trip: trackTrip(copied.trip) }));
+  ).then((copied) => {
+    forgetBrowse(); // a copy counts toward the trip's copies on Browse Trips
+    return { ...copied, trip: trackTrip(copied.trip) };
+  });
 }
 
 /** What the trip is about, shown on its Browse Trips card (at most 500 characters; blank clears it). Owners only. */
@@ -1100,7 +1104,10 @@ export function updateTripDescription(tripId: string, description: string, token
     `/trips/${encodeURIComponent(tripId)}/description`,
     { method: "PUT", body: JSON.stringify({ description }) },
     token,
-  ).then(trackTrip);
+  ).then((trip) => {
+    forgetBrowse(); // shown on its Browse Trips card
+    return trackTrip(trip);
+  });
 }
 
 export function updateTripVisibility(
@@ -1113,7 +1120,10 @@ export function updateTripVisibility(
     `/trips/${encodeURIComponent(tripId)}/visibility`,
     { method: "PUT", body: JSON.stringify({ isPublic, isListed }) },
     token,
-  );
+  ).then((trip) => {
+    forgetBrowse(); // listed or unlisted on Browse Trips
+    return trip;
+  });
 }
 
 export interface TripRating {
@@ -1133,6 +1143,9 @@ export function rateTrip(tripId: string, stars: number): Promise<TripRating> {
   return request<TripRating>(`/trips/${encodeURIComponent(tripId)}/rating`, {
     method: "PUT",
     body: JSON.stringify({ stars }),
+  }).then((rating) => {
+    forgetBrowse(); // Browse Trips' cards show the trip's rating
+    return rating;
   });
 }
 
@@ -1750,7 +1763,7 @@ export function getTrip(id: string, token?: string): Promise<TripResponse> {
 }
 
 export function deleteTrip(id: string, token?: string): Promise<void> {
-  return request<void>(`/trips/${encodeURIComponent(id)}`, { method: "DELETE" }, token);
+  return request<void>(`/trips/${encodeURIComponent(id)}`, { method: "DELETE" }, token).then(() => forgetBrowse());
 }
 
 export type InviteStatus = "pending" | "accepted" | "declined" | "stale";

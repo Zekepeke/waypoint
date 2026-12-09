@@ -18,6 +18,9 @@ vi.mock("@/lib/tripPlanCache", () => ({
   forgetSharedTripWorkspace: () => undefined,
   renameSharedTripWorkspace: () => undefined,
 }));
+vi.mock("@/lib/tripAlbumPrefetch", () => ({
+  prefetchTripAlbum: () => undefined,
+}));
 vi.mock("@/components/InviteInbox", () => ({
   default: () => <div data-testid="invite-inbox" />,
 }));
@@ -217,11 +220,11 @@ describe("TripsPage top heading and navigation", () => {
     const finishedTab = within(tablist).getByRole("tab", { name: "Finished (2)" });
     expect(finishedTab).toBeInTheDocument();
 
-    // Ended trip has 'Ended' badge and link to /trip-review
+    // Ended trip has 'Ended' badge and links to its review on the album page
     expect(screen.getAllByText("Ended").length).toBeGreaterThan(0);
     const reviewHrefs = screen.getAllByRole("link", { name: "View review & recap" }).map((l) => l.getAttribute("href"));
-    expect(reviewHrefs).toContain("/trip-review?id=trip-2");
-    expect(reviewHrefs).toContain("/trip-review?id=trip-3");
+    expect(reviewHrefs).toContain("/trip-album?id=trip-2");
+    expect(reviewHrefs).toContain("/trip-album?id=trip-3");
 
     // Switch to finished trips tab
     await userEvent.click(finishedTab);

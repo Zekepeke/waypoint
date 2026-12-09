@@ -26,6 +26,7 @@ vi.mock("next/navigation", () => import("@/test/navigation"));
 
 import { router, setPathname } from "@/test/navigation";
 import BrowseTripsPage from "@/app/browse/page";
+import { forgetBrowse } from "@/lib/browseCache";
 
 function trip(id: string, name: string, ownerUsername: string | null, overrides: Partial<BrowseTrip> = {}): BrowseTrip {
   return {
@@ -39,6 +40,7 @@ let listed: BrowseTrip[] = [];
 const isTeam = (t: BrowseTrip) => t.ownerUsername === "Waypoint_Originals";
 
 beforeEach(() => {
+  forgetBrowse(); // each test starts with nothing loaded
   signedOut();
   setPathname("/browse");
   router.replace.mockReset();
@@ -218,8 +220,11 @@ describe("Browse Trips loads a page at a time", () => {
     await userEvent.click(filtersOf("curated").getByRole("option", { name: "Newest" }));
     await userEvent.click(filtersOf("curated").getByRole("button", { name: "Food & Dining" }));
     await userEvent.click(await filtersOf("curated").findByRole("button", { name: "Clear filters" }));
-    await waitFor(() => expect(browseTripsPage).toHaveBeenLastCalledWith(
-      expect.objectContaining({ styles: [], sort: "newest" })));
+    // Back to the newest-first list without filters, loaded a moment ago (so shown from then, not asked for again).
+    await waitFor(() => expect(filtersOf("curated").queryByRole("button", { name: "Clear filters" })).toBeNull());
+    expect(filtersOf("curated").getByRole("button", { name: /Sort by/ })).toHaveTextContent("Newest");
+    expect(browseTripsPage).toHaveBeenLastCalledWith(expect.objectContaining({ sort: "newest" }));
+    expect(browseTripsPage).toHaveBeenCalledWith(expect.objectContaining({ styles: [], sort: "newest" }));
   });
 
   it("shows each trip's rating on its photo's top right, and rating it opens a pop-up, not the trip", async () => {

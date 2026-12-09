@@ -12,6 +12,7 @@ import { BUDGET_BANDS, isCurated } from "@/lib/browseFilters";
 import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
 import { shortPlaces } from "@/lib/placeNames";
 import { routes } from "@/lib/routes";
+import { useTripPreviewPrefetch } from "@/lib/tripPreviewPrefetch";
 
 function tripDays(trip: BrowseTrip): number {
   const ms = Date.parse(trip.endDate) - Date.parse(trip.startDate);
@@ -148,6 +149,7 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
     <PhotoCredit credit={trip.imageCredit} url={trip.imageCreditUrl} insideLink inline />
   );
   const { firebaseUser } = useAuth();
+  const prefetch = useTripPreviewPrefetch(trip.id, Boolean(firebaseUser));
   const [rating, setRating] = useState({ average: trip.ratingAverage ?? null, count: trip.ratingCount ?? 0 });
   const [mine, setMine] = useState<number | null>(null); // the traveler's own rating, once known
   const [ratingOpen, setRatingOpen] = useState(false);
@@ -196,6 +198,7 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
       <div className="relative">
       <Card
         href={routes.tripPreview(trip.id)}
+        {...prefetch}
         aria-label={`Open ${trip.name}`}
         className="group relative block overflow-hidden"
       >
@@ -243,6 +246,7 @@ export default function SuggestedTripCard({ trip, reason, top = false }: {
     <div className="relative h-full">
     <Card
       href={routes.tripPreview(trip.id)}
+      {...prefetch}
       aria-label={`Open ${trip.name}`}
       className="group flex h-full flex-col overflow-hidden"
     >

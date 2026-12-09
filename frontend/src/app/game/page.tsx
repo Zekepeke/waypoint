@@ -38,6 +38,8 @@ const GuessMap = dynamic(() => import("@/components/game/GuessMap"), { ssr: fals
 const StreetView = dynamic(() => import("@/components/game/StreetView"), { ssr: false });
 
 type Phase = "loading" | "guessing" | "revealed" | "done" | "error";
+/** A round started ahead of time, with its photo (null: it couldn't be fetched). */
+type UpcomingRound = { round: GameRound; photo: string | null };
 type Verdict = "keep" | "toss" | null;
 type View = "street" | "photo";
 
@@ -77,7 +79,30 @@ export default function GamePage() {
     setPhotoUrl(url);
   }, []);
 
-  const loadRound = useCallback(async () => {
+  // The next round, started once this one's verdict is in (what the player keeps steers the next pick), photo and
+  // all: Next round then shows it at once instead of asking for it after the click.
+  const upcoming = useRef<Promise<UpcomingRound> | null>(null);
+  const prefetchNextRound = useCallback(() => {
+    if (upcoming.current) return;
+    const ahead: Promise<UpcomingRound> = startRound().then(async (round) => {
+      try {
+        return { round, photo: await fetchRoundPhoto(round.photoPath) };
+      } catch {
+        return { round, photo: null };
+      }
+    });
+    // A failed start is dropped: Next round asks for a round itself, as it always has.
+    ahead.catch(() => {
+      if (upcoming.current === ahead) upcoming.current = null;
+    });
+    upcoming.current = ahead;
+  }, []);
+
+  const loadRound = useCallback(async (useAhead = false) => {
+    const ahead = useAhead ? upcoming.current : null;
+    // Not taking it (a skip, a retry): its photo is let go.
+    if (!useAhead) void upcoming.current?.then((r) => r.photo && URL.revokeObjectURL(r.photo)).catch(() => {});
+    upcoming.current = null;
     setPhase("loading");
     setError(null);
     setGuess(null);
@@ -89,9 +114,15 @@ export default function GamePage() {
     setView("street");
     showPhoto(null);
     try {
-      const next = await startRound();
+      const ready = ahead ? await ahead.catch(() => null) : null;
+      const next = ready?.round ?? await startRound();
       setRound(next);
       setPhase("guessing");
+      if (ready) {
+        if (ready.photo) showPhoto(ready.photo);
+        else setPhotoFailed(true);
+        return;
+      }
       try {
         showPhoto(await fetchRoundPhoto(next.photoPath));
       } catch {
@@ -109,6 +140,9 @@ export default function GamePage() {
     getSuitcase().then(setSuitcase).catch(() => {});
     return () => {
       if (photoUrlRef.current) URL.revokeObjectURL(photoUrlRef.current);
+      // A next round loaded but never shown: its photo is let go too.
+      void upcoming.current?.then((r) => r.photo && URL.revokeObjectURL(r.photo)).catch(() => {});
+      upcoming.current = null;
     };
   }, [loadRound]);
 
@@ -139,6 +173,7 @@ export default function GamePage() {
       const place = result.place;
       setSuitcase((s) => (keep ? [place, ...s.filter((p) => p.placeId !== place.placeId)]
         : s.filter((p) => p.placeId !== place.placeId)));
+      if (roundNumber < ROUNDS_PER_GAME) prefetchNextRound();
     } catch (err: unknown) {
       setError(errorText(err, "We couldn't save that. Try again."));
     } finally {
@@ -165,7 +200,7 @@ export default function GamePage() {
       return;
     }
     setRoundNumber((n) => n + 1);
-    void loadRound();
+    void loadRound(true);
   };
 
   const playAgain = () => {
