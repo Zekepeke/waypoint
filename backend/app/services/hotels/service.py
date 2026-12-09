@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Optional
 
@@ -13,6 +14,9 @@ logger = logging.getLogger(__name__)
 
 # Cache hotel searches for 2 hours (keyed by destination, check_in, check_out, adults)
 _HOTEL_CACHE: TTLCache[HotelSearchResponse] = TTLCache(7200.0, 500)
+# Searches running now, by the same key: a second ask for one (the planner's own hotel lookup, sent while the trip's
+# workspace is still looking) waits for it instead of asking the providers again.
+_HOTEL_SEARCHES: dict[str, "asyncio.Task[HotelSearchResponse]"] = {}
 
 
 class HotelService:
@@ -66,7 +70,32 @@ class HotelService:
             cached = _HOTEL_CACHE.get(cache_key)
             if cached is not None:
                 return cached
+            running = _HOTEL_SEARCHES.get(cache_key)
+            if running is None:
+                running = asyncio.ensure_future(self._search_hotels(
+                    dest_clean, check_in_date, check_out_date, adults, lat, lng, accommodations,
+                    excluded_accommodations, cache_key))
+                _HOTEL_SEARCHES[cache_key] = running
+                running.add_done_callback(
+                    lambda task: _HOTEL_SEARCHES.pop(cache_key, None) if _HOTEL_SEARCHES.get(cache_key) is task else None)
+            # Shielded: one asker giving up (its request cancelled) doesn't stop the search for the others.
+            return await asyncio.shield(running)
+        return await self._search_hotels(dest_clean, check_in_date, check_out_date, adults, lat, lng,
+                                         accommodations, excluded_accommodations, None)
 
+    async def _search_hotels(
+        self,
+        dest_clean: str,
+        check_in_date: Optional[str],
+        check_out_date: Optional[str],
+        adults: int,
+        lat: Optional[float],
+        lng: Optional[float],
+        accommodations: Optional[list[str]],
+        excluded_accommodations: Optional[list[str]],
+        cache_key: Optional[str],
+    ) -> HotelSearchResponse:
+        """The providers' answer (Booking.com, else OpenStreetMap), kept under `cache_key` when it has hotels."""
         resp: Optional[HotelSearchResponse] = None
 
         # 1. Try Booking.com API if enabled via toggle and configured
@@ -106,7 +135,7 @@ class HotelService:
             )
             resp.fallback_reason = reason
 
-        if use_cache and resp and resp.has_hotels:
+        if cache_key is not None and resp and resp.has_hotels:
             _HOTEL_CACHE.put(cache_key, resp)
 
         return resp

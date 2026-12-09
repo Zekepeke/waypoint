@@ -70,7 +70,7 @@ import { LogisticsTimeline } from "@/components/calendar/TripLogistics";
 import { auth } from "@/lib/firebase";
 import { Button, Modal, Toast } from "@/components/ui";
 import TripMembersPanel from "@/components/planning/TripMembersPanel";
-import VersionHistoryPanel, { formatVersionTime } from "@/components/planning/VersionHistoryPanel";
+import VersionHistoryPanel, { formatVersionTime, prefetchTripVersions } from "@/components/planning/VersionHistoryPanel";
 import {
   forgetSharedTripWorkspace,
   readSharedTripWorkspace,
@@ -1014,6 +1014,8 @@ function TripPlanningContent({
   // Single places taken out of the trip (a sight, a restaurant): kept apart from the excluded locations, because a
   // location also keeps everything around it off the trip and an activity is only itself.
   const [excludedActivities, setExcludedActivities] = useState<VerifiedPlace[]>([]);
+  // The save of the excluded activities in flight, if any (see handleExcludedActivitiesChange).
+  const exclusionSave = useRef<Promise<void>>(Promise.resolve());
   const [excludedActivitiesFor, setExcludedActivitiesFor] = useState<TripResponse | null>(null);
   if (loadedTrip && loadedTrip !== excludedActivitiesFor) {
     setExcludedActivitiesFor(loadedTrip);
@@ -1029,6 +1031,15 @@ function TripPlanningContent({
     if (refuseViewOnlyEdit()) return;
     const previous = excludedActivities;
     setExcludedActivities(next);
+    if (!tripId) return;
+    // Other pages' edits wait for this save (whenPlanSaveIdle): the plan save before it moves the trip's version, and
+    // fetching the trip in between would show the place among the suggestions again and not yet excluded.
+    const saving = saveExcludedActivities(next, previous, done);
+    exclusionSave.current = saving;
+    await saving;
+  }
+
+  async function saveExcludedActivities(next: VerifiedPlace[], previous: VerifiedPlace[], done: string) {
     if (!tripId) return;
     setExcludedSaving(true);
     setExcludedError(null);
@@ -1104,7 +1115,7 @@ function TripPlanningContent({
         showEditError(why);
         return;
       }
-      removeFromPlan(loc);
+      removeFromPlan(loc, false); // not offered among the suggestions again: it's excluded
     }
     const targetId = target.placeId || target.id;
     if (excludedActivities.some((p) => p.placeId === targetId)) return;
@@ -1597,7 +1608,9 @@ function TripPlanningContent({
     router.prefetch(routes.tripPacking(tripId));
     router.prefetch(`/calendar?id=${encodeURIComponent(tripId)}`);
     prefetchGroupBudget(tripId);
-  }, [tripId, myRole, router]);
+    // Version history is in the same menu: its list starts loading as the menu opens (owners and editors only).
+    if (canEditMustVisit) prefetchTripVersions(tripId, loadedTrip?.version);
+  }, [tripId, myRole, router, canEditMustVisit, loadedTrip?.version]);
 
   // Owners and editors can rearrange the plan (and a preview without a saved trip is the viewer's own).
   const canEditPlan = (!tripId || canEditMustVisit) && previewChange === null && versionPreview === null && regen === null;
@@ -2560,6 +2573,7 @@ function TripPlanningContent({
   async function whenPlanSaveIdle(): Promise<void> {
     for (;;) {
       await saveChain.current;
+      await exclusionSave.current; // an exclusion saves right after the plan edit that took the place out
       if (saveTimer.current == null && pendingSave.current == null) return;
       await new Promise((resolve) => window.setTimeout(resolve, 100));
     }
@@ -2569,6 +2583,7 @@ function TripPlanningContent({
   // moved on, then the trip is fetched through the API as usual. Only for people on the trip.
   useLiveTrip(tripId, {
     enabled: Boolean(tripId && myRole && !accessDenied),
+    myUid: firebaseUser?.uid ?? null,
     shownVersion: loadedTrip?.version,
     whenIdle: whenPlanSaveIdle,
     refetch: () => refreshWorkspaceRef.current?.({ force: true }) ?? Promise.resolve(),
@@ -2611,6 +2626,20 @@ function TripPlanningContent({
         { placeId, name: stop.name, latitude: coords?.lat ?? null, longitude: coords?.lng ?? null },
         vote,
       );
+      // The vote's answer says what it did to the must-visit list: shown now, not once the trip is fetched again
+      // (useLiveTrip still does, which brings the rest of the trip at its new version).
+      const added = saved?.mustVisitAdded;
+      const removed = saved?.mustVisitRemoved;
+      if (added || removed) {
+        setLoadedTrip((prev) => {
+          if (!prev) return prev;
+          const list = prev.mustVisit ?? [];
+          if (added) {
+            return list.some((m) => m.placeId === added.placeId) ? prev : { ...prev, mustVisit: [...list, added] };
+          }
+          return { ...prev, mustVisit: list.filter((m) => !(m.addedByVote && m.name === removed)) };
+        });
+      }
       if (saved?.mustVisitRemoved) {
         flash(`${saved.mustVisitRemoved} no longer has a majority vote, so it's off the must-visit list.`, 8000);
       } else if (saved?.mustVisitAdded) {
@@ -2813,7 +2842,8 @@ function TripPlanningContent({
     moveTo(location.id, neighbor.dayNumber, step === -1 ? visitsOn(locations, neighbor.dayNumber).length : 0);
   }
 
-  function removeFromPlan(location: TripLocation) {
+  /** Take a visit out of the plan; `offer`: list it among the suggestions again (not when it's being excluded). */
+  function removeFromPlan(location: TripLocation, offer = true) {
     if (refuseViewOnlyEdit()) return;
     const why = guard(location, `${location.name} is a must-visit place. Remove it from your must-visit places to take it out.`);
     if (why) {
@@ -2824,7 +2854,7 @@ function TripPlanningContent({
       setSelectedId(null);
       setShowDetails(false);
     }
-    offerAgain(location);
+    if (offer) offerAgain(location);
     commitEdit(removeVisit(locations, location.id), `Removed ${location.name} from Day ${location.dayNumber ?? 1}.`);
   }
 

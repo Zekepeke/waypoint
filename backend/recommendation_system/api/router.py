@@ -418,7 +418,6 @@ async def add_must_visit(
     conflict with other edits. The version still moves (the other members' pages are told) and the response is
     the trip at it. It doesn't plan again: generate when you want the plan to follow."""
     trip_id = trip.id
-    await service.wait_for_pending_save(trip_id)  # a generation still saving bumps the version first
     current = trip.must_visit
     config_max = config.must_visit.max_places
     if any(m.place_id == payload.place_id for m in current):  # the quick no, before any lookup; re-checked when written
@@ -426,7 +425,17 @@ async def add_must_visit(
         raise MustVisitExists(f"Already added by {existing.added_by_username}." if existing.added_by_username else "Already added.")
     if len(current) >= config_max:
         raise MustVisitTooMany(f"A trip can have at most {config_max} must-visit places.")
-    loaded = await load_new_must_visits(trip, [MustVisitPlace(place_id=payload.place_id, name=payload.name)], client, config)
+    # A generation still saving bumps the version first: waited for while the place is looked up (neither needs the
+    # other), and before anything is written.
+    saved, loaded = await asyncio.gather(
+        service.wait_for_pending_save(trip_id),
+        load_new_must_visits(trip, [MustVisitPlace(place_id=payload.place_id, name=payload.name)], client, config),
+        return_exceptions=True,
+    )
+    if isinstance(loaded, BaseException):
+        raise loaded
+    if isinstance(saved, BaseException):  # never raises, but a gather result is typed as if it could
+        raise saved
     doc = trips_repo.must_visit_doc(loaded[payload.place_id], caller, datetime.now(timezone.utc))
     updated = await run_in_threadpool(trips_repo.add_must_visit, db, trip_id, doc, caller.uid, config_max)
     if updated is None:

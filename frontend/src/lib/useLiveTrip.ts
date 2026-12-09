@@ -10,12 +10,15 @@ import { getFirestoreDb } from "@/lib/firebase";
 // doc and, when its version is newer than the one this tab has, asks the page to re-fetch the trip through the
 // API. The browser never reads the trip itself from Firestore.
 
-/** A pause before re-fetching, so the response to this tab's own save can land first (it carries the same version). */
+/** A pause before re-fetching, so the response to this tab's own save can land first (it carries the same version).
+ * Only for this person's own edits: another member's is fetched at once (live/state says who made it). */
 const SETTLE_MS = 300;
 
 export interface LiveTripOptions {
   /** Subscribe only for someone on the trip. Public and link viewers aren't, and would just be denied. */
   enabled: boolean;
+  /** Who is looking: a bump they made (likely this tab's own save) waits SETTLE_MS; anyone else's doesn't. */
+  myUid?: string | null;
   /** The version of the trip on screen: when it changes, a bump that was waiting on it is looked at again. */
   shownVersion?: number;
   /** Resolves when no plan save is waiting or running here, so a refresh never lands over unsaved edits. */
@@ -42,6 +45,7 @@ export function useLiveTrip(tripId: string | null, options: LiveTripOptions): vo
     let unsubscribe: (() => void) | null = null;
     let received = false;
     let newest = -1; // the newest version live/state has shown
+    let newestByOther = false; // made by someone else (no response of ours is coming with it)
     let syncing = false;
 
     const isBehind = (): boolean => {
@@ -54,7 +58,7 @@ export function useLiveTrip(tripId: string | null, options: LiveTripOptions): vo
       syncing = true;
       try {
         while (!cancelled && isBehind()) {
-          await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+          if (!newestByOther) await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
           await callbacks.current.whenIdle();
           if (cancelled || !isBehind()) return; // our own save's response (or a refresh) caught up meanwhile
           const before = currentTripVersion(tripId);
@@ -75,9 +79,13 @@ export function useLiveTrip(tripId: string | null, options: LiveTripOptions): vo
           doc(db, "trips", tripId, "live", "state"),
           (snapshot) => {
             received = true;
-            const version = snapshot.data()?.version; // absent until the trip's first edit
+            const data = snapshot.data();
+            const version = data?.version; // absent until the trip's first edit
             if (typeof version === "number" && version > newest) {
               newest = version;
+              const by = data?.updatedBy;
+              const me = callbacks.current.myUid;
+              newestByOther = Boolean(me && typeof by === "string" && by !== me);
               void sync();
             }
           },

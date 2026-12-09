@@ -5,15 +5,17 @@ import { useEffect, useState } from "react";
 import { getFirestoreDb } from "@/lib/firebase";
 
 // Who else has this trip open right now (Story 12). Each member who is looking at the trip writes
-// trips/{id}/presence/{theirUid} = {lastSeen} every 30 seconds; this listens to that collection and reports the
-// others seen in the last minute. Names are not stored there: the page maps uids to the members it already has.
+// trips/{id}/presence/{theirUid} = {lastSeen} every 20 seconds; this listens to that collection and reports the
+// others seen within FRESH_MS. Names are not stored there: the page maps uids to the members it already has.
 // Writing and listening both pause while the tab is hidden, which also keeps Firestore reads and writes down
-// (every heartbeat is a read for each listening member).
+// (every heartbeat is a read for each listening member). Going away (the tab hidden, the page left) deletes the doc,
+// so the others see it at once; the timeout is only for when that delete doesn't land (the connection dropped).
 
-export const HEARTBEAT_MS = 30_000;
-export const FRESH_MS = 60_000;
-/** How often "seen in the last minute" is worked out again, so someone who went away drops off without a new snapshot. */
-export const SWEEP_MS = 10_000;
+export const HEARTBEAT_MS = 20_000;
+export const FRESH_MS = 45_000;
+/** How often "seen within FRESH_MS" is worked out again, so someone who went away drops off without a new snapshot.
+ * Local only: costs no reads. */
+export const SWEEP_MS = 5_000;
 
 const NONE: string[] = [];
 
@@ -86,10 +88,18 @@ export function usePresence(tripId: string | null, myUid: string | undefined, en
         unsubscribe = null;
       };
       const leave = () => {
-        deleteDoc(mine).catch(() => {}); // best effort: if it doesn't land, the others see me go stale in a minute
+        deleteDoc(mine).catch(() => {}); // best effort: if it doesn't land, the others see me go stale in FRESH_MS
       };
 
-      const onVisibility = () => (document.visibilityState === "visible" ? start() : stop());
+      // Hidden: not looking at the trip any more, so gone for the others now, not once the last heartbeat is stale.
+      const onVisibility = () => {
+        if (document.visibilityState === "visible") {
+          start();
+        } else {
+          stop();
+          leave();
+        }
+      };
       const onPageHide = () => leave();
       if (document.visibilityState === "visible") start();
       document.addEventListener("visibilitychange", onVisibility);

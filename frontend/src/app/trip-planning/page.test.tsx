@@ -289,6 +289,36 @@ describe("finding the must-visits", () => {
 });
 
 
+describe("group votes", () => {
+  it("the vote that gives a place a majority puts it on the must-visit list at once, before the trip is fetched again", async () => {
+    suggestions = [{ placeId: "osm_N2", name: "Park Güell", category: "nature", location: { lat: 41.41, lng: 2.15 },
+                     score: 2.5, status: "suggested", rank: 1 }];
+    const usual = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (new URL(url).pathname === "/trips/trip-1/suggestion-votes" && init?.method === "PUT") {
+        return Promise.resolve(json({
+          votes: { osm_N2: { "uid-1": "up", other: "up" } }, picked: { osm_N2: "osm_N2" }, vetoed: [],
+          mustVisitAdded: { placeId: "osm_N2", name: "Park Güell", id: "mv-1", addedBy: "uid-1",
+                            addedByUsername: "traveler", addedByVote: true },
+        }));
+      }
+      return usual(url, init);
+    });
+    const workspaceReads = () =>
+      fetchMock.mock.calls.filter(([u]) => new URL(u).pathname === "/trips/trip-1/workspace").length;
+    await openTrip("editor");
+    await userEvent.click(await screen.findByRole("button", { name: "Open additional activities" }));
+    const reads = workspaceReads();
+    await userEvent.click(await screen.findByRole("button", { name: "Vote for Park Güell" }));
+    await screen.findByText(/Park Güell has a majority vote/);
+    await userEvent.click(screen.getByRole("button", { name: /Must-Visit/ }));
+    expect(await screen.findByRole("heading", { name: "Must-visit places" })).toBeInTheDocument();
+    expect(screen.getByText("Park Güell")).toBeInTheDocument();
+    expect(workspaceReads()).toBe(reads); // shown from the vote's answer, not a fetch of the whole trip
+  });
+});
+
+
 describe("US1 AC5: activities are excluded from the planning page, without replanning", () => {
   const preferenceSaves = () =>
     fetchMock.mock.calls.filter(([u, init]) => new URL(u).pathname === "/trips/trip-1/preferences" && init?.method === "PUT");
@@ -314,6 +344,31 @@ describe("US1 AC5: activities are excluded from the planning page, without repla
     const saved = JSON.parse(preferenceSaves()[0][1].body as string);
     expect(saved.excludedActivities.map((p: { name: string }) => p.name)).toEqual(["Sagrada Família"]);
     expect(generated()).toBe(false);
+  });
+
+  it("a removed activity goes straight to excluded: other members' edits wait for that save, not just the plan's", async () => {
+    // The plan save moves the trip's version, so the live listener would fetch the trip again; done between the
+    // two saves, that showed the place among the suggestions and not yet excluded.
+    let answerPreferences: (() => void) | null = null;
+    const usual = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (new URL(url).pathname === "/trips/trip-1/preferences" && init?.method === "PUT") {
+        return new Promise((resolve) => {
+          answerPreferences = () => resolve(usual(url, init));
+        });
+      }
+      return usual(url, init);
+    });
+    await openTrip("editor");
+    await userEvent.click(await screen.findByRole("button", { name: "Remove Sagrada Família" }));
+    await waitFor(() => expect(answerPreferences).not.toBeNull());
+    let idle = false;
+    void live!.whenIdle!().then(() => { idle = true; });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(idle).toBe(false); // the exclusion is still saving
+    expect(screen.queryByRole("button", { name: "Exclude Sagrada Família" })).not.toBeInTheDocument(); // not offered again
+    answerPreferences!();
+    await waitFor(() => expect(idle).toBe(true));
   });
 });
 

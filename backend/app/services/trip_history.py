@@ -3,6 +3,7 @@ Storage and the saving of versions are in repositories/trip_history.py."""
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from google.cloud import firestore
@@ -26,13 +27,19 @@ def _current(data: dict[str, Any], content: dict[str, Any], newest_saved: dict[s
 
 def list_versions(db: FirestoreClient, trip_id: str) -> TripVersionsOut:
     """Every version, newest first: the trip as it is now, then the saved ones."""
-    now = history.current_content(db, trip_id)
-    if now is None:
-        raise TripNotFound()
+    # Three independent reads (the trip now, the newest version's content, every version's record), side by side.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        now_read = pool.submit(history.current_content, db, trip_id)
+        newest_read = pool.submit(history.newest_saved, db, trip_id)
+        records_read = pool.submit(history.list_versions, db, trip_id)
+        now = now_read.result()
+        if now is None:
+            raise TripNotFound()
+        newest = newest_read.result()
+        records = records_read.result()
     data, content = now
-    newest = history.newest_saved(db, trip_id)
     current = _current(data, content, newest)
-    saved = [TripVersionOut.model_validate(record) for record in history.list_versions(db, trip_id)]
+    saved = [TripVersionOut.model_validate(record) for record in records]
     # A plan being saved has its replaced version kept a moment before its own edit is recorded: it's the trip now.
     saved = [v for v in saved if v.version < current.version]
     if saved and newest is not None and not history.last_edit(data).get("label") and history.same_content(newest, content):
@@ -43,13 +50,17 @@ def list_versions(db: FirestoreClient, trip_id: str) -> TripVersionsOut:
 
 def preview_version(db: FirestoreClient, trip_id: str, version: int) -> TripVersionPreviewOut:
     """An earlier version as it differs from the trip now. Reads only; the trip doesn't change."""
-    now = history.current_content(db, trip_id)
-    if now is None:
-        raise TripNotFound()
-    data, content = now
-    if version >= int(history.last_edit(data)["version"]):
-        raise VersionIsCurrent()
-    found = history.load_version(db, trip_id, version)
+    # The trip now and the version asked for, read side by side.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        now_read = pool.submit(history.current_content, db, trip_id)
+        version_read = pool.submit(history.load_version, db, trip_id, version)
+        now = now_read.result()
+        if now is None:
+            raise TripNotFound()
+        data, content = now
+        if version >= int(history.last_edit(data)["version"]):
+            raise VersionIsCurrent()
+        found = version_read.result()
     if found is None:
         raise VersionNotFound()
     record, then = found

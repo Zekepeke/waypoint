@@ -89,6 +89,19 @@ describe("useLiveTrip", () => {
     expect(refetch).not.toHaveBeenCalled();
   });
 
+  it("fetches another member's edit at once, and waits a moment only on its own (its save's answer may land first)", async () => {
+    await mount({ myUid: "me" });
+    listeners[0].next({ data: () => ({ version: 5, updatedBy: "ana" }) });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(refetch).toHaveBeenCalledTimes(1); // no pause
+
+    listeners[0].next({ data: () => ({ version: 6, updatedBy: "me" }) });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(refetch).toHaveBeenCalledTimes(1); // its own edit: the settle pause first
+    await flush();
+    expect(refetch).toHaveBeenCalledTimes(2);
+  });
+
   it("waits for pending saves before re-fetching", async () => {
     let finishSave!: () => void;
     whenIdle.mockImplementation(() => new Promise<void>((resolve) => { finishSave = resolve; }));

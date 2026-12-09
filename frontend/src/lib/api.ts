@@ -822,6 +822,26 @@ export function searchMustVisitPlaces(
   );
 }
 
+// Trips whose must-visit search was warmed this session (by their context), so it's asked once.
+const warmedMustVisitSearch = new Set<string>();
+
+/**
+ * Get the server ready to search this trip's must-visits before the first search: it works out where the trip's
+ * stops are (and its route, on a road trip) once and keeps that for a while, which the first search otherwise waits
+ * on. A re-check of no places, which is just that. Once per trip per session; never throws.
+ */
+export function warmMustVisitSearch(context: MustVisitTripContext): void {
+  const key = JSON.stringify(context);
+  if (warmedMustVisitSearch.has(key)) return;
+  warmedMustVisitSearch.add(key);
+  try {
+    void request("/locations/must-visit/validate", { method: "POST", body: JSON.stringify({ ...context, places: [] }) })
+      .catch(() => warmedMustVisitSearch.delete(key));
+  } catch {
+    warmedMustVisitSearch.delete(key);
+  }
+}
+
 /**
  * Re-check picked must-visits against the trip, e.g. after the destination changed. Free: the backend
  * classifies the coordinates the picks already carry (places without them can't be checked and are skipped).
