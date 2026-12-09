@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { FlightRouteResult, PinnedItem, PlanDay, StayHotels } from "@/lib/api";
-import { buildTripLogistics } from "@/lib/calendarLogistics";
+import { buildTripLogistics, placeAroundVisits } from "@/lib/calendarLogistics";
 
 const DATES = ["2026-06-01", "2026-06-02", "2026-06-03", "2026-06-04"];
 const ORD = { iata: "ORD", name: "O'Hare", latitude: 41.9, longitude: -87.9 };
@@ -151,5 +151,41 @@ describe("an estimated flight in the calendar", () => {
     const real = buildTripLogistics({ dates: DATES, tripType: "destination", destinationName: "Los Angeles, CA",
                                       homeFlight: flight(leg) });
     expect(real.get("2026-06-01")?.[0]).toMatchObject({ priceUsd: 420, priceEstimated: false });
+  });
+});
+
+describe("placing logistics around the day's visits", () => {
+  const DCA = { iata: "DCA", name: "Reagan", latitude: 38.8, longitude: -77.0 };
+  const LGA = { iata: "LGA", name: "LaGuardia", latitude: 40.7, longitude: -73.8 };
+  // A morning flight, a connection that leaves at 5:59 PM, and a visit at 8:45 PM after landing.
+  const connecting = flight([
+    { from: ORD, to: DCA, dep: "2026-06-01T06:00:00", arr: "2026-06-01T07:54:00" },
+    { from: DCA, to: LGA, dep: "2026-06-01T17:59:00", arr: "2026-06-01T19:11:00" },
+  ]);
+  const day = (startTime: string) =>
+    ({ date: "2026-06-01", dayIndex: 0, kind: "stay", stopName: "New York",
+       activities: [{ startTime, endTime: "21:45" }] }) as unknown as PlanDay;
+
+  it("puts an evening flight before a visit that starts after it", () => {
+    const byDay = buildTripLogistics({ dates: DATES, tripType: "destination", homeFlight: connecting,
+                                       hotelsEnabled: false, planDays: [day("20:45")] });
+    expect(byDay.get("2026-06-01")?.map((i) => [i.title, i.when])).toEqual([
+      ["Flight ORD → DCA", "start"],
+      ["Flight DCA → LGA", "start"],
+    ]);
+  });
+
+  it("keeps a flight after the visits when it leaves after the first one starts", () => {
+    const byDay = buildTripLogistics({ dates: DATES, tripType: "destination", homeFlight: connecting,
+                                       hotelsEnabled: false, planDays: [day("10:00")] });
+    expect(byDay.get("2026-06-01")?.map((i) => i.when)).toEqual(["start", "end"]);
+  });
+
+  it("leaves untimed items and days without visits as they were", () => {
+    const items = buildTripLogistics({ dates: DATES, tripType: "destination", homeFlight: connecting,
+                                       hotelsEnabled: false }).get("2026-06-01") ?? [];
+    expect(items.map((i) => i.when)).toEqual(["start", "end"]);
+    const untimed = { id: "x", kind: "checkin" as const, date: "2026-06-01", when: "end" as const, title: "Check in" };
+    expect(placeAroundVisits([untimed], ["20:45"])[0].when).toBe("end");
   });
 });

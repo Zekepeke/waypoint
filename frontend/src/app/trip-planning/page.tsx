@@ -64,7 +64,7 @@ import {
 } from "@/lib/api";
 import { attachAirports, buildFlightLegs, matchSideLeg, placeFlightLegs } from "@/lib/flightLegs";
 import { LegFlightCard, MainFlightCard } from "@/components/planning/TripFlights";
-import { buildTripLogistics } from "@/lib/calendarLogistics";
+import { buildTripLogistics, placeAroundVisits } from "@/lib/calendarLogistics";
 import { landingOf, landingText } from "@/lib/flightLanding";
 import { LogisticsTimeline } from "@/components/calendar/TripLogistics";
 import { auth } from "@/lib/firebase";
@@ -4398,7 +4398,8 @@ function TripPlanningContent({
                             plans above them (on the day the traveler lands, the flight comes first), the evening's
                             below. A day spent in the air says so. */}
                         {dayGroup.kind !== "departure" && (() => {
-                          const flights = (logisticsByDate.get(dayGroup.planDate ?? "") ?? []).filter((i) => i.kind === "flight");
+                          const flights = placeAroundVisits(logisticsByDate.get(dayGroup.planDate ?? "") ?? [],
+                                            dayGroup.locations.map((l) => l.startTime)).filter((i) => i.kind === "flight");
                           const early = flights.filter((i) => i.when === "start");
                           const inTheAir = dayGroup.kind === "transit" && dayGroup.locations.length === 0
                             && !(rawPlanDays.find((d) => d.date === dayGroup.planDate)?.driveMinutes);
@@ -4714,7 +4715,8 @@ function TripPlanningContent({
                         </div>
                         </PersonalPlanDay>
                         {dayGroup.kind !== "departure" && (() => {
-                          const late = (logisticsByDate.get(dayGroup.planDate ?? "") ?? [])
+                          const late = placeAroundVisits(logisticsByDate.get(dayGroup.planDate ?? "") ?? [],
+                                                     dayGroup.locations.map((l) => l.startTime))
                             .filter((i) => i.kind === "flight" && i.when === "end");
                           return late.length > 0 ? (
                             <div className="px-1 mt-2 relative space-y-2" data-testid="day-flights-after">

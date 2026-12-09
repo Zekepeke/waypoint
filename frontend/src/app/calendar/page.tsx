@@ -32,7 +32,7 @@ import PlaceFacts from "@/components/PlaceFacts";
 import ShareTripModal from "@/components/planning/ShareTripModal";
 import { LogisticsChips, LogisticsTimeline } from "@/components/calendar/TripLogistics";
 import MonthAgenda from "@/components/calendar/MonthAgenda";
-import { buildTripLogistics, type CalendarLogisticsItem } from "@/lib/calendarLogistics";
+import { buildTripLogistics, placeAroundVisits, type CalendarLogisticsItem } from "@/lib/calendarLogistics";
 import { exportDataFromTrip, exportTrip } from "@/lib/tripExport";
 import TripPageHero, { TripBackLink } from "@/components/trip/TripPageHero";
 import { useAuth } from "@/context/AuthContext";
@@ -592,8 +592,13 @@ function CalendarPageContent() {
       }),
     [calendarDays, trip, travel, rawPlanDays, hotelsEnabled]
   );
-  const logisticsOn = (dateStr: string, when?: CalendarLogisticsItem["when"]): CalendarLogisticsItem[] =>
-    (logisticsByDate.get(dateStr) ?? []).filter((item) => when == null || item.when === when);
+  // Placed around the day's visits as the calendar shows them (with any edits), by their times.
+  const logisticsOn = (dateStr: string, when?: CalendarLogisticsItem["when"]): CalendarLogisticsItem[] => {
+    const day = calendarDays.find((d) => d.dateStr === dateStr);
+    const starts = (day?.items ?? []).map((item) => (item.type === "transit" ? null : item.startTime));
+    return placeAroundVisits(logisticsByDate.get(dateStr) ?? [], starts)
+      .filter((item) => when == null || item.when === when);
+  };
 
   const selectedItem = useMemo(() => {
     if (!selectedItemId) return null;

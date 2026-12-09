@@ -352,23 +352,49 @@ export function buildTripLogistics(input: LogisticsInputs): Map<string, Calendar
     }
   }
 
-  // Within a day: the morning first (check out, drives and flights by time), then the evening (flights by time,
-  // then the night's hotel).
-  const rank: Record<LogisticsKind, number> = { checkout: 0, drive: 1, flight: 2, checkin: 3, night: 4 };
   const byDay = new Map<string, CalendarLogisticsItem[]>();
   for (const item of items) {
     const list = byDay.get(item.date) ?? [];
     list.push(item);
     byDay.set(item.date, list);
   }
-  for (const list of byDay.values()) {
-    list.sort((a, b) =>
-      a.when !== b.when
-        ? a.when === "start" ? -1 : 1
-        : a.time && b.time && a.kind === "flight" && b.kind === "flight"
-        ? minutes(a.time) - minutes(b.time)
-        : rank[a.kind] - rank[b.kind]
-    );
+  // Placed around the day's planned visits by their times, so the day reads in the order it happens.
+  const visitStarts = new Map<string, string[]>();
+  for (const day of input.planDays ?? []) {
+    visitStarts.set(day.date?.slice(0, 10), (day.activities ?? []).map((a) => a.startTime));
+  }
+  for (const [date, list] of byDay) {
+    byDay.set(date, placeAroundVisits(list, visitStarts.get(date) ?? []));
   }
   return byDay;
+}
+
+// Within a day: the morning first (check out, drives and flights by time), then the evening (flights by time,
+// then the night's hotel).
+const RANK: Record<LogisticsKind, number> = { checkout: 0, drive: 1, flight: 2, checkin: 3, night: 4 };
+
+function inDayOrder(a: CalendarLogisticsItem, b: CalendarLogisticsItem): number {
+  if (a.when !== b.when) return a.when === "start" ? -1 : 1;
+  if (a.time && b.time && minutes(a.time) !== minutes(b.time)) return minutes(a.time) - minutes(b.time);
+  return RANK[a.kind] - RANK[b.kind];
+}
+
+/**
+ * A day's flights, drives and hotel entries placed around its visits (their "HH:MM" start times): anything with a
+ * time before the first visit starts goes before the visits, anything at or after it goes after them. So an evening
+ * flight that lands before a late visit shows above that visit, not below it. Items without a time keep their place,
+ * and a day without timed visits keeps the usual morning/evening split.
+ */
+export function placeAroundVisits(
+  items: CalendarLogisticsItem[],
+  visitStarts: (string | null | undefined)[]
+): CalendarLogisticsItem[] {
+  const starts = visitStarts.filter((t): t is string => Boolean(t && /^\d{1,2}:\d{2}/.test(t))).map(minutes);
+  const firstVisit = starts.length > 0 ? Math.min(...starts) : null;
+  const placed = items.map((item) =>
+    firstVisit != null && item.time
+      ? { ...item, when: (minutes(item.time) < firstVisit ? "start" : "end") as CalendarLogisticsItem["when"] }
+      : item
+  );
+  return placed.sort(inDayOrder);
 }
