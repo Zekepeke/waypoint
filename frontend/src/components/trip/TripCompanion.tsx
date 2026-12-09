@@ -18,7 +18,7 @@ import LogExpenseButton from "@/components/budget/LogExpenseButton";
 import { expensesAt, type Expense } from "@/lib/budget";
 import { Button, Modal } from "@/components/ui";
 import type { AlbumPhoto, JournalEntry, PlanActivityWeather, PlanDayWeather, TripPlanResponse, TripResponse, TripRouteResult } from "@/lib/api";
-import { buildTripLogistics, type CalendarLogisticsItem } from "@/lib/calendarLogistics";
+import { buildTripLogistics, placeAroundVisits, type CalendarLogisticsItem } from "@/lib/calendarLogistics";
 import { plannedTravelMinutes, travelBetween, travelText } from "@/lib/stopTravel";
 import type { PersonalPlan } from "@/lib/personalPlans";
 import {
@@ -298,7 +298,9 @@ export default function TripCompanion({
     hotelOptions: trip.hotelOptions ?? null,
     pinnedItems: trip.pinnedItems ?? null,
   }), [plan, trip]);
-  const dayLogistics = logistics.get(current?.planDate?.slice(0, 10) ?? "") ?? [];
+  // Placed by the times of the stops shown (the member's own plan when that's the one shown).
+  const dayLogistics = placeAroundVisits(logistics.get(current?.planDate?.slice(0, 10) ?? "") ?? [],
+                                         stops.map((s) => s.startTime));
   const morning = dayLogistics.filter((i) => i.when === "start");
   const evening = dayLogistics.filter((i) => i.when === "end");
   const planned = useMemo(() => plannedTravelMinutes(plan), [plan]);
