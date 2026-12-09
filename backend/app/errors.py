@@ -180,6 +180,9 @@ class TripNotFound(DomainError): ...
 class TripAccessDenied(DomainError): ...
 
 
+class FlightNotFound(DomainError): ...
+
+
 class RouteNotComputable(DomainError): ...
 
 
@@ -447,6 +450,7 @@ _ERRORS: dict[type[DomainError], tuple[int, str, str, Optional[str]]] = {
     PlanDayNotFound: (404, "PLAN_DAY_NOT_FOUND", "This trip has no plan for that day.", None),
     PersonalPlanNotFound: (404, "PERSONAL_PLAN_NOT_FOUND", "You have no personal plan for that day.", None),
     TripNotFound: (404, "TRIP_NOT_FOUND", "The requested trip was not found.", None),
+    FlightNotFound: (404, "FLIGHT_NOT_FOUND", "That flight isn't on this trip.", None),
     TripAccessDenied: (403, "TRIP_ACCESS_DENIED", "You do not have access to this trip.", None),
     NotAMember: (403, "not_a_member", "You are not a member of this trip.", None),
     OwnerOnly: (403, "owner_only", "Only the trip's owner can do that.", None),

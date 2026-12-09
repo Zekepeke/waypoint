@@ -3662,6 +3662,7 @@ function TripPlanningContent({
         return (
           <LegFlightCard
             key={leg.id}
+            tripId={tripId}
             leg={leg}
             match={match}
             pick={match ? sideLegPicks[match.leg.index] : undefined}
@@ -4192,6 +4193,7 @@ function TripPlanningContent({
                 {/* The flight there, above the first day (with the whole trip showing, or Day 1 picked) */}
                 {showItineraryFlights && (activeDayFilter === null || dayGroups[0]?.dayNumber === activeDayFilter) && (
                   <MainFlightCard
+                    tripId={tripId}
                     tripType={loadedTrip?.tripType ?? tripType}
                     startCityName={loadedTrip?.startingCity}
                     destinationCityName={loadedTrip?.primaryDestination}

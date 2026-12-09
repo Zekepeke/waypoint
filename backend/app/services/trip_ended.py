@@ -27,6 +27,7 @@ _STILL_ALLOWED: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("PUT", re.compile(r"^/description$")),
     ("PUT", re.compile(r"^/rating$")),  # someone not on the trip rating it on Browse Trips (not its members)
     ("POST", re.compile(r"^/copy$")),
+    ("POST", re.compile(r"^/flights/[^/]+/booking-link$")),  # looks a link up; changes nothing
     # Settling up who owes whom after the trip: it records a payment back, not what the trip cost.
     ("POST", re.compile(r"^/settlements$")),
     ("DELETE", re.compile(r"^/settlements/[^/]+$")),

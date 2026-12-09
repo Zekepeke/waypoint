@@ -20,13 +20,19 @@ from app.dependencies import (
     require_profile,
     require_trip_role,
 )
-from app.errors import ErrorResponse, RateLimited, TripNotFound, TripTooShort
+from app.errors import ErrorResponse, FlightNotFound, RateLimited, TripNotFound, TripTooShort
 from app.firebase import get_db
 from app.repositories.trip_versions import mutate_trip
 from app.premade import featured as featured_trips
 from app.config import Settings, get_settings
-from app.rate_limit import limit_location_reads, limit_location_updates, limit_places_optional, limit_flight_search
-from app.schemas.flights import FlightRouteResponse, SideTripFlights
+from app.rate_limit import (
+    limit_booking_links,
+    limit_flight_search,
+    limit_location_reads,
+    limit_location_updates,
+    limit_places_optional,
+)
+from app.schemas.flights import FlightBookingLink, FlightRouteResponse, SideTripFlights
 from app.schemas.hotels import HotelSearchResponse, HotelSelectRequest, StayHotels, StayHotelSelect, TripStayHotels
 from app.services.hotels import drop_excluded_hotels, search_destination_hotels
 from app.services.hotels import stay_search
@@ -37,6 +43,8 @@ from app.services import trip_costs
 from app.schemas.members import InviteCreate, InviteOut, TripMembersOut
 from app.schemas.places import TripRouteResult
 from app.services.duffel import get_destination_flight_route, get_multi_destination_flight_route
+from app.services.flights import booking_links
+from app.services.flights.ignav import IgnavClient
 from app.schemas.trips import (
     AdditionalLocationAdd,
     TripPlacesUpdate,
@@ -987,6 +995,29 @@ async def select_side_trip_flight(
     result = chosen["value"].for_traveler(trip.preferences.preferred_airlines, avoid)
     result.trip_version = version
     return result
+
+
+@router.post(
+    "/{trip_id}/flights/{flight_id}/booking-link",
+    response_model=FlightBookingLink,
+    summary="Where to book one of the trip's flights",
+)
+async def get_flight_booking_link(
+    flight_id: Annotated[str, Path(min_length=1, max_length=200)],
+    trip: TripOut = Depends(require_trip_role("viewer")),
+    caller: UserOut = Depends(limit_booking_links),
+    ignav: IgnavClient = Depends(booking_links.get_booking_client),
+) -> FlightBookingLink:
+    """A direct airline (or agency) link for the trip's flight `flight_id` (its main flight, an option found for it,
+    or a side trip's), looked up on Ignav when Book is tapped: by the flight's ignav_id, then by its details. When
+    neither finds one, a Google Flights search for the route and date, with fallback=true. `partial` means the link
+    books only the flight out of a round trip. Anyone who sees the trip's flights (members; others see generic ones,
+    so for them no flight is found: 404 FLIGHT_NOT_FOUND). Counts against BOOKING_LINKS_PER_MINUTE (429 past it)."""
+    from app.services import shared_view
+
+    if shared_view.hides_details(trip, caller):
+        raise FlightNotFound()
+    return await booking_links.booking_link(booking_links.find_trip_flight(trip, flight_id), ignav)
 
 
 @router.get(

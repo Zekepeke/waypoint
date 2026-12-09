@@ -283,7 +283,9 @@ def test_trip_flight_route_cached_in_trip_plan():
                 data = res.json()
                 assert data["hasFlight"] is True
                 assert data["flight"]["airline"] == "United Airlines"
-                assert data["flight"]["bookingUrl"] == "https://ignav.com/book/cached-id"
+                # A made-up ignav.com/book/ URL saved by older searches is dropped on read.
+                assert data["flight"]["bookingUrl"] is None
+                assert data["options"][0]["bookingUrl"] is None
                 # Crucial: verify external API was NOT called because flight was in trip plan!
                 mock_fetch.assert_not_called()
     finally:

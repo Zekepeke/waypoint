@@ -1,0 +1,63 @@
+{
+  "itinerary": {
+    "price": {
+      "amount": 119.0,
+      "currency": "USD",
+      "status": "verified"
+    },
+    "outbound": {
+      "carrier": "Delta",
+      "duration_minutes": 275,
+      "segments": [
+        {
+          "marketing_carrier_code": "DL",
+          "flight_number": "680",
+          "operating_carrier_name": "Delta",
+          "departure_airport": "ORD",
+          "departure_time_local": "2027-01-20T14:23:00",
+          "departure_timezone": "America/Chicago",
+          "departure_time_utc": "2027-01-20T20:23:00Z",
+          "arrival_airport": "LAX",
+          "arrival_time_local": "2027-01-20T16:58:00",
+          "arrival_timezone": "America/Los_Angeles",
+          "arrival_time_utc": "2027-01-21T00:58:00Z",
+          "duration_minutes": 275,
+          "aircraft": "Boeing 737"
+        }
+      ]
+    },
+    "cabin_class": "economy",
+    "has_mixed_carriers": false
+  },
+  "booking_options": [
+    {
+      "legs": [
+        "outbound"
+      ],
+      "links": [
+        {
+          "provider_name": "Delta",
+          "provider_type": "airline",
+          "fare_name": "Delta Main Basic",
+          "price": {
+            "amount": 119.0,
+            "currency": "USD",
+            "status": "verified"
+          },
+          "url": "https://www.delta.com/flight-search/search?cabin=EA1&paxCount=1&price=118.40&tripType=oneWay&exitCountry=US&currencyCd=USD&fareBasis=VAWSH3BD&vendorRedirectFlag=true&vendorID=Google&itinSegment%5B0%5D=0:E:ORD:LAX:DL:680:JAN:20:2027:02P&numOfSegments=1&mkcpgn=MS_GFSR_DESK_DOM_TR_DL_140414_GFSDESK_US"
+        },
+        {
+          "provider_name": "Delta",
+          "provider_type": "airline",
+          "fare_name": "Delta Main Classic",
+          "price": {
+            "amount": 179.0,
+            "currency": "USD",
+            "status": "verified"
+          },
+          "url": "https://www.delta.com/flight-search/search?cabin=EB1&paxCount=1&price=178.40&tripType=oneWay&exitCountry=US&currencyCd=USD&fareBasis=VAWSH3M1&vendorRedirectFlag=true&vendorID=Google&itinSegment%5B0%5D=0:V:ORD:LAX:DL:680:JAN:20:2027:02P&numOfSegments=1&mkcpgn=MS_GFSR_DESK_DOM_TR_DL_140414_GFSDESK_US"
+        }
+      ]
+    }
+  ]
+}

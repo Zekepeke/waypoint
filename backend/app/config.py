@@ -67,6 +67,8 @@ class Settings(BaseSettings):
     places_requests_per_minute: int = 60
     # Place photos for plan cards (free sources, but a plan shows dozens of cards at once).
     photo_requests_per_minute: int = 300
+    # Book on a trip's flight: each tap is up to two Ignav booking-link lookups (billed when they find a link).
+    booking_links_per_minute: int = 20
     generations_per_hour: int = 30
     # Rebuilding one day of a plan (preview and apply each count): no paid API, but the planner's CPU.
     day_regenerations_per_minute: int = 10

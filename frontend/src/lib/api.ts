@@ -198,6 +198,8 @@ const REQUEST_TIMEOUT_MS = 10_000;
 // longer than an ordinary request. Given up early, the plan is still made and saved, but the page says it failed.
 const GENERATE_TIMEOUT_MS = 60_000;
 const HOTEL_TIMEOUT_MS = 45_000;
+// Book's link lookup: up to two Ignav calls of 8 s each on the backend.
+const BOOKING_LINK_TIMEOUT_MS = 20_000;
 
 async function request<T>(
   path: string,
@@ -2347,6 +2349,27 @@ export async function selectTripFlightOption(
   );
   rememberTripVersion(tripId, route.tripVersion);
   return route;
+}
+
+/** Where to book one of a trip's flights (POST /trips/{tripId}/flights/{flightId}/booking-link). */
+export interface FlightBookingLink {
+  url: string;
+  /** Who sells it ("Frontier", "Expedia"); "Google Flights" for the fallback search. */
+  provider?: string | null;
+  /** A Google Flights search for the route and date: no direct link was found for this flight. */
+  fallback: boolean;
+  /** The link books only the flight out of a round trip. */
+  partial: boolean;
+}
+
+/** Look up where to book a trip's flight (its main flight, an option for it, or a side trip's). The backend asks
+ * Ignav for a direct airline or agency link, which can take two lookups, hence the longer timeout. */
+export function getFlightBookingLink(tripId: string, flightId: string, token?: string): Promise<FlightBookingLink> {
+  return request<FlightBookingLink>(
+    `/trips/${encodeURIComponent(tripId)}/flights/${encodeURIComponent(flightId)}/booking-link`,
+    { method: "POST", timeoutMs: BOOKING_LINK_TIMEOUT_MS },
+    token,
+  );
 }
 
 /** Preview live flight route between departure city and destination using Duffel Air */

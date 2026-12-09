@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 
@@ -29,6 +29,10 @@ ESTIMATED_AIRLINE = "Estimated flight"
 _LEGACY_ESTIMATED_AIRLINE = "waypoint air"
 _LEGACY_ESTIMATED_NUMBER = re.compile(r"^WP\d+$")
 
+
+# Booking URLs older searches made up for Ignav flights (ignav.com has no such page: it answers 404). Trips saved then
+# still hold them; they are dropped on read, and Book asks for a real link (services/flights/booking_links.py).
+_MADE_UP_BOOKING_URL = re.compile(r"^https?://(www\.)?ignav\.com/book/", re.IGNORECASE)
 
 _AIRLINE_ALIASES = {"ana": "all nippon"}  # what the trip form offers, as providers name it
 
@@ -97,6 +101,11 @@ class FlightRouteResult(_CamelModel):
     # Waypoint's own estimate, not a fare from a provider: some leg had no flight found (or no price), so its price
     # and times are guesses. Never live, nothing to book.
     estimated: bool = False
+
+    @field_validator("booking_url")
+    @classmethod
+    def _drop_made_up_booking_url(cls, url: Optional[str]) -> Optional[str]:
+        return None if url and _MADE_UP_BOOKING_URL.match(url.strip()) else url
 
     @model_validator(mode="after")
     def _mark_legacy_estimate(self) -> "FlightRouteResult":
@@ -185,6 +194,19 @@ class FlightRouteResponse(_CamelModel):
             return self.model_copy(update={"has_flight": False, "flight": None, "options": [],
                                            "additional_suggestions": [], "fallback_reason": NO_ALLOWED_FLIGHT})
         return self.model_copy(update={"flight": flight, "options": options, "additional_suggestions": suggestions})
+
+
+class FlightBookingLink(_CamelModel):
+    """Where to book a trip's flight (POST /trips/{tripId}/flights/{flightId}/booking-link)."""
+
+    url: str
+    # Who sells it ("Frontier", "Expedia"); None for the Google Flights search.
+    provider: Optional[str] = None
+    # A Google Flights search for the route and date, not a link to this flight: Ignav had none for it.
+    fallback: bool = False
+    # The link books only the flight out of a round trip (Ignav sells the way home separately, or only the outbound
+    # flight's details were known).
+    partial: bool = False
 
 
 class SideTripLeg(_CamelModel):

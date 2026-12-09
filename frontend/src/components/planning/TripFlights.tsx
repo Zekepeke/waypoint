@@ -3,7 +3,8 @@
 import React, { useMemo, useState, type ReactNode } from "react";
 
 import Icon from "@/components/Icon";
-import { formatFlightTime } from "@/components/itinerary/FlightDetailsWidget";
+import BookFlightButton from "@/components/planning/BookFlightButton";
+import { formatFlightTime } from "@/lib/flightTimes";
 import type { FlightRouteResponse, FlightRouteResult, SideTripFlights, SideTripLeg } from "@/lib/api";
 import type { BookedFlightRow } from "@/lib/bookings";
 import type { FlightLegView, SideLegMatch } from "@/lib/flightLegs";
@@ -55,6 +56,7 @@ export function PreferredAirlineNotice({
 }
 
 function FlightSummary({
+  tripId,
   flight,
   startDate,
   onSwap,
@@ -62,6 +64,8 @@ function FlightSummary({
   confirmationNumber,
   onRemove,
 }: {
+  /** The trip the flight is on: Book looks up where to book it. */
+  tripId?: string | null;
   flight: FlightRouteResult;
   startDate?: string | null;
   onSwap?: () => void;
@@ -78,12 +82,6 @@ function FlightSummary({
   const lastSeg = flight.segments?.[flight.segments.length - 1] ?? firstSeg;
   const depTimeText = formatFlightTime(firstSeg?.departingAt);
   const arrTimeText = formatFlightTime(lastSeg?.arrivingAt);
-  const bookingUrl =
-    flight.bookingUrl && flight.bookingUrl.startsWith("http")
-      ? flight.bookingUrl
-      : `https://www.google.com/travel/flights?q=Flights%20to%20${encodeURIComponent(
-          flight.destinationAirport.iata
-        )}%20from%20${encodeURIComponent(flight.originAirport.iata)}${startDate ? `%20on%20${startDate}` : ""}`;
   return (
     <>
                       {!booked && <PreferredAirlineNotice flight={flight} options={options} onSwap={onSwap} />}
@@ -182,17 +180,7 @@ function FlightSummary({
                           </button>
                           )}
 
-                          <a
-                            href={bookingUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber hover:bg-(--color-accent-hover) text-white shadow-xs transition-colors cursor-pointer no-underline"
-                          >
-                            <span>Book</span>
-                            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                              <path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6M15 3h6v6M10 14L21 3" strokeLinecap="round" strokeLinejoin="round" />
-                            </svg>
-                          </a>
+                          <BookFlightButton tripId={tripId} flight={flight} startDate={startDate} />
                         </div>
                       </div>
                       )}
@@ -300,10 +288,12 @@ function FlightRow({
 
 /** An additional destination's flight: the one picked (or found), with the others to swap to. */
 function SideLegFlight({
+  tripId,
   leg,
   pick,
   onPick,
 }: {
+  tripId?: string | null;
   leg: SideTripLeg;
   pick?: FlightRouteResult;
   onPick: (legIndex: number, flight: FlightRouteResult) => void;
@@ -369,6 +359,7 @@ function SideLegFlight({
         {shown.flightNumber ? ` ${shown.flightNumber}` : ""}
       </p>
       <FlightSummary
+        tripId={tripId}
         flight={shown}
         startDate={leg.departDate}
         onSwap={options.length > 1 ? () => setSwappingLeg(leg.index) : undefined}
@@ -379,6 +370,8 @@ function SideLegFlight({
 }
 
 export interface MainFlightCardProps {
+  /** The saved trip: Book looks up where to book its flights. Unset, Book is a Google Flights search. */
+  tripId?: string | null;
   tripType?: string | null;
   startCityName?: string | null;
   destinationCityName?: string | null;
@@ -406,6 +399,7 @@ export interface MainFlightCardProps {
 
 /** The flight there (from home to the trip), above the first day. Nothing when the trip has no flight to show. */
 export function MainFlightCard({
+  tripId,
   tripType,
   startCityName,
   destinationCityName,
@@ -629,6 +623,7 @@ export function MainFlightCard({
             <div className="p-3.5 space-y-3 text-xs">
               {activeFlight ? (
                 <FlightSummary
+                  tripId={tripId}
                   flight={activeFlight}
                   startDate={startDate}
                   onSwap={canPick ? () => setIsSwappingFlight(true) : undefined}
@@ -732,7 +727,7 @@ export function MainFlightCard({
                     {leg.kind === "round_trip" && leg.returnDate ? ` – ${legDate(leg.returnDate)}` : ""}
                   </span>
                 </p>
-                <SideLegFlight leg={leg} pick={legPicks[leg.index]} onPick={pickLeg} />
+                <SideLegFlight tripId={tripId} leg={leg} pick={legPicks[leg.index]} onPick={pickLeg} />
               </li>
             ))}
           </ul>
@@ -743,6 +738,8 @@ export function MainFlightCard({
 }
 
 export interface LegFlightCardProps {
+  /** The saved trip: Book looks up where to book its flights. */
+  tripId?: string | null;
   leg: FlightLegView;
   /** The additional-destination flight that flies this leg (or flies it back, on a round trip), when found. */
   match?: SideLegMatch | null;
@@ -756,7 +753,16 @@ export interface LegFlightCardProps {
 }
 
 /** A flight between destinations (between the days it connects) or the flight home (after the last day). */
-export function LegFlightCard({ leg, match, pick, onPick, homeFlight, active = false, onShowOnMap }: LegFlightCardProps) {
+export function LegFlightCard({
+  tripId,
+  leg,
+  match,
+  pick,
+  onPick,
+  homeFlight,
+  active = false,
+  onShowOnMap,
+}: LegFlightCardProps) {
   const [open, setOpen] = useState(false);
   const side = match?.leg ?? null;
   const shown = side && !match?.reversed ? pick ?? side.flight ?? null : null;
@@ -786,7 +792,7 @@ export function LegFlightCard({ leg, match, pick, onPick, homeFlight, active = f
       </p>
     );
   } else if (side) {
-    body = <SideLegFlight leg={side} pick={pick} onPick={onPick} />;
+    body = <SideLegFlight tripId={tripId} leg={side} pick={pick} onPick={onPick} />;
   } else {
     body = <p className="text-muted">No flight has been found for this leg yet.</p>;
   }

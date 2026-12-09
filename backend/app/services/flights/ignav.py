@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
@@ -153,28 +154,105 @@ class IgnavClient:
         log_call("ignav", op, route, status, len(itineraries), dates=dates)
         return parse_ignav_itineraries(itineraries, origin, destination, preferred_airline=preferred_airline)
 
-    async def get_booking_link(self, ignav_id: str) -> Optional[str]:
-        """Retrieve booking link for an itinerary using its unique ignav_id."""
+    async def booking_links(
+        self, *, ignav_id: Optional[str] = None, manual: Optional[ManualBookingLookup] = None,
+    ) -> list[IgnavBookingOption]:
+        """The ways to book one itinerary (POST /fares/booking-links): by the ignav_id of a fare search on this
+        account, or by a flight's own details (`manual`). Exactly one of the two; Ignav refuses a request that mixes
+        them. Raises IgnavError when the call fails, including 404 when Ignav has no usable link (not billed)."""
+        if ignav_id is not None and manual is None:
+            body: dict[str, Any] = {"ignav_id": ignav_id}
+            op, route = "booking_link_id", ignav_id
+        elif manual is not None and ignav_id is None:
+            body = manual.body()
+            op, route = "booking_link_manual", route_text(manual.origin, manual.destination)
+        else:
+            raise ValueError("Pass either ignav_id or manual, not both.")
         try:
-            try:
-                status, res = await self._request_with_status("POST", "/fares/booking-links",
-                                                              json_body={"ignav_id": ignav_id})
-            except Exception as exc:
-                log_call("ignav", "booking_link", ignav_id, getattr(exc, "status_code", None), 0, error=exc)
-                raise
-            links = res.get("links") or res.get("booking_links") or []
-            log_call("ignav", "booking_link", ignav_id, status, len(links) if isinstance(links, list) else 0)
-            if isinstance(links, list) and links:
-                first = links[0]
-                if isinstance(first, str):
-                    return first
-                if isinstance(first, dict):
-                    return first.get("url") or first.get("booking_url")
-            if isinstance(res.get("booking_url"), str):
-                return res["booking_url"]
+            status, res = await self._request_with_status("POST", "/fares/booking-links", json_body=body)
         except Exception as exc:
-            logger.warning("Could not fetch Ignav booking link for %s: %r", ignav_id, exc)
-        return f"https://ignav.com/book/{ignav_id}"
+            log_call("ignav", op, route, getattr(exc, "status_code", None), 0, error=exc)
+            raise
+        options = parse_booking_options(res)
+        log_call("ignav", op, route, status, sum(len(o.links) for o in options))
+        return options
+
+
+@dataclass(frozen=True)
+class ManualBookingLookup:
+    """A flight described by its own details, for a booking-links lookup without an ignav_id: concrete airports
+    (not metro codes), one carrier and flight number per direction, and the inbound flight only on a round trip."""
+
+    origin: str
+    destination: str
+    departure_date: str  # YYYY-MM-DD
+    outbound_carrier_code: str
+    outbound_flight_number: str
+    return_date: Optional[str] = None
+    inbound_carrier_code: Optional[str] = None
+    inbound_flight_number: Optional[str] = None
+    adults: int = 1
+    market: str = "US"
+
+    def body(self) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "origin": self.origin.upper(),
+            "destination": self.destination.upper(),
+            "departure_date": self.departure_date,
+            "outbound_carrier_code": self.outbound_carrier_code.upper(),
+            "outbound_flight_number": self.outbound_flight_number,
+            "adults": self.adults,
+            "market": self.market,
+        }
+        if self.return_date and self.inbound_carrier_code and self.inbound_flight_number:
+            body["return_date"] = self.return_date
+            body["inbound_carrier_code"] = self.inbound_carrier_code.upper()
+            body["inbound_flight_number"] = self.inbound_flight_number
+        return body
+
+
+@dataclass(frozen=True)
+class IgnavBookingLink:
+    url: str  # always with a scheme (Ignav may answer "aa.com/booking/...")
+    provider_name: str
+    provider_type: Optional[str] = None  # "airline" or "third_party"
+    specificity: Optional[str] = None  # "exact_flight" or "search_results"
+
+
+@dataclass(frozen=True)
+class IgnavBookingOption:
+    """One booking that covers `legs` ("outbound", "inbound"); its links are alternatives to each other."""
+
+    legs: tuple[str, ...]
+    links: tuple[IgnavBookingLink, ...]
+
+
+def parse_booking_options(res: dict[str, Any]) -> list[IgnavBookingOption]:
+    """booking_options[].links[] from a booking-links answer, in Ignav's order. Links without a URL are left out, and
+    options left without a link."""
+    options: list[IgnavBookingOption] = []
+    for raw in res.get("booking_options") or []:
+        if not isinstance(raw, dict):
+            continue
+        links: list[IgnavBookingLink] = []
+        for link in raw.get("links") or []:
+            if not isinstance(link, dict):
+                continue
+            url = str(link.get("url") or "").strip()
+            if not url:
+                continue
+            if not url.lower().startswith(("http://", "https://")):
+                url = "https://" + url.lstrip("/")
+            links.append(IgnavBookingLink(
+                url=url,
+                provider_name=str(link.get("provider_name") or "").strip(),
+                provider_type=link.get("provider_type") or None,
+                specificity=link.get("specificity") or None,
+            ))
+        if links:
+            legs = tuple(str(leg) for leg in raw.get("legs") or [] if leg is not None)
+            options.append(IgnavBookingOption(legs=legs or ("outbound",), links=tuple(links)))
+    return options
 
 
 def parse_ignav_itineraries(
@@ -269,12 +347,6 @@ def parse_ignav_itineraries(
                     clean_waypoints.append({"lat": final_destination.latitude, "lng": final_destination.longitude})
 
             ignav_id = item.get("ignav_id") or ""
-            booking_url = (
-                f"https://ignav.com/book/{ignav_id}"
-                if ignav_id
-                else f"https://www.google.com/travel/flights?q=Flights%20to%20{final_destination.iata}%20from%20{first_origin.iata}"
-            )
-
             stops_count = max(0, len(parsed_segments) - 1)
 
             results.append(
@@ -291,7 +363,8 @@ def parse_ignav_itineraries(
                     stops=stops_count,
                     segments=parsed_segments,
                     waypoints=clean_waypoints if len(clean_waypoints) >= 2 else waypoints,
-                    booking_url=booking_url,
+                    # No URL: Ignav has no page per itinerary. Book asks POST /trips/{id}/flights/{id}/booking-link.
+                    booking_url=None,
                     is_live=True,
                     provider="ignav",
                 )

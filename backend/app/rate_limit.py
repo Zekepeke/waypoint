@@ -73,6 +73,8 @@ location_reads_window = SlidingWindow(60.0)
 chat_window = SlidingWindow(60.0, "You're sending messages faster than the assistant can answer. Try again {wait}.")
 upload_window = SlidingWindow(60.0, "You've shared a lot of files in the last minute. Try again {wait}.")
 game_window = SlidingWindow(60.0)
+booking_link_window = SlidingWindow(
+    60.0, "You're opening booking links faster than we can look them up. Try again {wait}.")
 
 
 def _client_key(request: Request, caller: UserOut) -> str:
@@ -104,6 +106,17 @@ def limit_flight_search(request: Request, caller: UserOut, settings: Settings) -
     """A trip's flight search (Ignav and Duffel, and the airports near each end) counts as one place/route lookup,
     per user or, for guests, per IP. Called only when a search actually runs, not when stored flights are served."""
     places_window.hit(_client_key(request, caller), settings.places_requests_per_minute)
+
+
+def limit_booking_links(
+    request: Request,
+    caller: UserOut = Depends(optional_profile),
+    settings: Settings = Depends(get_settings),
+) -> UserOut:
+    """At most BOOKING_LINKS_PER_MINUTE flight booking-link lookups a minute (each can be two billed Ignav calls),
+    per user or, for guests, per IP."""
+    booking_link_window.hit(_client_key(request, caller), settings.booking_links_per_minute)
+    return caller
 
 
 def limit_photos_optional(

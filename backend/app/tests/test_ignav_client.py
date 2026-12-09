@@ -72,7 +72,8 @@ def test_parse_ignav_itineraries_structure():
     assert first.duration_text == "8h 30m"
     assert first.origin_airport.iata == "JFK"
     assert first.destination_airport.iata == "LHR"
-    assert first.booking_url == "https://ignav.com/book/ignav_test_1"
+    assert first.id == "ignav_test_1"  # the ignav_id, which Book looks a link up by
+    assert first.booking_url is None  # Ignav has no page per itinerary
     assert first.provider == "ignav"
 
     # With preferred airline filter (British Airways)
