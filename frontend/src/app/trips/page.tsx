@@ -12,6 +12,7 @@ import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
 import { lookupKnownAirportOrCityCoords } from "@/lib/cityCoords";
 import { getNormalizedCoords } from "@/lib/mapCache";
 import { loadTripList, readCachedTripList, writeCachedTripList } from "@/lib/myTripsCache";
+import { prefetchTripAlbum } from "@/lib/tripAlbumPrefetch";
 import {
   forgetSharedTripWorkspace,
   prefetchTripWorkspace,
@@ -135,10 +136,14 @@ export function isPlannedTrip(trip: { ended?: boolean; endedAt?: string | null; 
 
 /** Where a trip opens: the end-of-trip review once ended, photo album once finished, or planner while planned. */
 function tripHref(trip: { id: string; finished?: boolean; ended?: boolean; endedAt?: string | null; status?: string }): string {
-  if (isFinishedTrip(trip)) {
-    return `/trip-review?id=${encodeURIComponent(trip.id)}`;
-  }
-  return `${trip.finished ? "/trip-album" : "/trip-planning"}?id=${encodeURIComponent(trip.id)}`;
+  // An ended trip's review lives on the album page (/trip-review only redirects there), so it links there directly.
+  return `${trip.finished || isFinishedTrip(trip) ? "/trip-album" : "/trip-planning"}?id=${encodeURIComponent(trip.id)}`;
+}
+
+/** Load what a trip's page needs before it's opened: the album's data for a planned or ended trip, else the planner's. */
+function prefetchTrip(trip: { id: string; finished?: boolean; ended?: boolean; endedAt?: string | null; status?: string }): void {
+  if (trip.finished || isFinishedTrip(trip)) prefetchTripAlbum(trip.id);
+  else void prefetchTripWorkspace(trip.id);
 }
 
 function calculateDays(startDate?: string, endDate?: string): number {
@@ -215,11 +220,12 @@ export default function TripsPage() {
   // couldn't be passed to from render).
   const [prefetchTimers] = useState(() => new Map<string, ReturnType<typeof setTimeout>>());
 
-  function handleMouseEnterTrip(tripId: string) {
+  function handleMouseEnterTrip(trip: SavedTrip) {
+    const tripId = trip.id;
     if (prefetchTimers.has(tripId)) return;
     const timer = setTimeout(() => {
       prefetchTimers.delete(tripId);
-      void prefetchTripWorkspace(tripId);
+      prefetchTrip(trip);
     }, 600);
     prefetchTimers.set(tripId, timer);
   }
@@ -779,9 +785,9 @@ export default function TripsPage() {
                     openTrip(trip);
                   }
                 }}
-                onMouseEnter={() => handleMouseEnterTrip(trip.id)}
+                onMouseEnter={() => handleMouseEnterTrip(trip)}
                 onMouseLeave={() => handleMouseLeaveTrip(trip.id)}
-                onTouchStart={() => void prefetchTripWorkspace(trip.id)}
+                onTouchStart={() => prefetchTrip(trip)}
                 className="flex flex-col cursor-pointer"
               >
                 <Card.Image>
@@ -879,10 +885,10 @@ export default function TripsPage() {
                       variant="secondary"
                       size="sm"
                       className="flex-1"
-                      onMouseEnter={() => handleMouseEnterTrip(trip.id)}
+                      onMouseEnter={() => handleMouseEnterTrip(trip)}
                       onMouseLeave={() => handleMouseLeaveTrip(trip.id)}
-                      onFocus={() => void prefetchTripWorkspace(trip.id)}
-                      onTouchStart={() => void prefetchTripWorkspace(trip.id)}
+                      onFocus={() => prefetchTrip(trip)}
+                      onTouchStart={() => prefetchTrip(trip)}
                       onClick={(e: React.MouseEvent) => e.stopPropagation()}
                     >
                       {isFinished ? "View review & recap" : trip.finished ? "Open trip" : "View itinerary"}

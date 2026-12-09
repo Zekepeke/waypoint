@@ -26,6 +26,7 @@ import { isCurated } from "@/lib/browseFilters";
 import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
 import { shortPlaces } from "@/lib/placeNames";
 import { routes } from "@/lib/routes";
+import { takeTripPreview } from "@/lib/tripPreviewPrefetch";
 
 /**
  * A trip as Browse Trips and the homepage show it: a showcase of what the trip is (its photo, where it goes, its days
@@ -252,7 +253,9 @@ function TripPreviewContent() {
     if (authLoading || !tripId) return;
     let cancelled = false;
     // One request, one read on the server: the trip's stored preview, its ratings and whether it's ours included.
-    getTripPreview(tripId, Boolean(firebaseUser))
+    // The first try takes what Browse Trips or the homepage started on hover, if anything; a retry always asks anew.
+    const signedIn = Boolean(firebaseUser);
+    (attempt === 0 ? takeTripPreview(tripId, signedIn) : getTripPreview(tripId, signedIn))
       .then((w) => {
         if (cancelled) return;
         setWorkspace(w);

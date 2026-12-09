@@ -11,20 +11,14 @@ import LengthFilter from "@/components/browse/LengthFilter";
 import SuggestedTripCard, { SuggestedTripCardSkeleton } from "@/components/browse/SuggestedTripCard";
 import { Button, Input } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
-import {
-  browseSuggested,
-  browseTripsPage,
-  type BrowseTrip,
-  type BudgetBand,
-  type NoSuggestionsReason,
-} from "@/lib/api";
+import { type BrowseTrip, type BudgetBand, type NoSuggestionsReason } from "@/lib/api";
+import { LOADERS, loadFirstPage, peekFirstPage, warmBrowseTab, type Loaded } from "@/lib/browseLoaders";
 import { filtersFromParams, filtersToParams, planTripUrl } from "@/lib/browseCollections";
 import { routes } from "@/lib/routes";
 import { useSelectedTabInView } from "@/lib/useSelectedTabInView";
 import {
   BROWSE_REGIONS,
   BUDGET_BANDS,
-  MAX_TRIP_DAYS,
   NO_FILTERS,
   SORTS,
   type BrowseSort,
@@ -34,8 +28,6 @@ import {
   type BrowseFilters,
 } from "@/lib/browseFilters";
 
-/** Trips a section loads at a time: its first page, and each "View more". */
-const PAGE_SIZE = 12;
 /** How long the search waits after the last keystroke before asking for trips again. */
 const SEARCH_PAUSE_MS = 300;
 
@@ -145,45 +137,6 @@ function SectionFilters({ id, label, trips, filters, setFilters }: {
   );
 }
 
-/** One page of a section: its trips (with why, for suggestions), and where the next page starts. */
-interface Loaded {
-  items: { trip: BrowseTrip; reason?: string }[];
-  next: string | number | null;
-  why?: NoSuggestionsReason | null;
-}
-
-/** What a section asks the server for: its first page (`from` null), or the one after. */
-type Load = (filters: BrowseFilters, query: string, from: string | number | null) => Promise<Loaded>;
-
-// One list of up to 10, kept for the traveler on the server: nothing more to page through.
-const loadSuggested: Load = async (_filters, query) => {
-  const page = await browseSuggested({ q: query });
-  return { items: page.items, next: null, why: page.why };
-};
-
-const loadSection = (section: "curated" | "community"): Load => async (filters, query, from) => {
-  const page = await browseTripsPage({
-    section,
-    q: query,
-    region: filters.region === "all" ? null : filters.region,
-    styles: filters.styles,
-    budget: filters.budget === "all" ? null : filters.budget,
-    // The whole 1-30 range is every trip: no limit asked for.
-    minDays: filters.minDays > 1 ? filters.minDays : null,
-    maxDays: filters.maxDays < MAX_TRIP_DAYS ? filters.maxDays : null,
-    sort: filters.sort,
-    cursor: typeof from === "string" ? from : null,
-    limit: PAGE_SIZE,
-  });
-  return { items: page.items.map((trip) => ({ trip })), next: page.nextCursor };
-};
-
-const LOADERS: Record<Exclude<Tab, "collections">, Load> = {
-  suggested: loadSuggested,
-  curated: loadSection("curated"),
-  community: loadSection("community"),
-};
-
 /**
  * A titled group of trip cards, its heading styled like the home page's premade trips. It loads its own trips from
  * the server a page at a time (PAGE_SIZE): the first page the first time it's shown, the next on View more, and
@@ -214,13 +167,16 @@ function TripSection({
   onFiltersChange?: (tab: Tab, filters: BrowseFilters) => void;
 }) {
   const [filters, setFilters] = useState<BrowseFilters>(initialFilters ?? NO_FILTERS);
+  const uid = useAuth().firebaseUser?.uid ?? null;
+  // The first page as it was last loaded in this tab (Back from a trip): drawn at once, then asked for again below.
+  const [kept] = useState(() => peekFirstPage(uid, tab, initialFilters ?? NO_FILTERS, query));
   useEffect(() => {
     onFiltersChange?.(tab, filters);
   }, [tab, filters, onFiltersChange]);
   const [shown, setShown] = useState(!hidden);
-  const [items, setItems] = useState<Loaded["items"] | null>(null);
-  const [next, setNext] = useState<Loaded["next"]>(null);
-  const [why, setWhy] = useState<NoSuggestionsReason | null>(null);
+  const [items, setItems] = useState<Loaded["items"] | null>(kept?.items ?? null);
+  const [next, setNext] = useState<Loaded["next"]>(kept?.next ?? null);
+  const [why, setWhy] = useState<NoSuggestionsReason | null>(kept?.why ?? null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -231,7 +187,7 @@ function TripSection({
   useEffect(() => {
     if (!shown) return;
     const request = ++latest.current;
-    LOADERS[tab](filters, query, null)
+    loadFirstPage(uid, tab, filters, query)
       .then((page) => {
         if (request !== latest.current) return;
         setItems(page.items);
@@ -244,7 +200,7 @@ function TripSection({
         console.error(`Failed to load ${label}:`, err);
         setError("We couldn't load these trips right now. Check your connection and try again.");
       });
-  }, [shown, tab, filters, query, label, attempt]);
+  }, [shown, tab, filters, query, label, attempt, uid]);
 
   const changeFilters = useCallback((update: (f: BrowseFilters) => BrowseFilters) => {
     setItems(null); // the first page again, for the new filters
@@ -398,6 +354,17 @@ function BrowseTripsContent() {
   const [tabFilters, setTabFilters] = useState<Partial<Record<Tab, BrowseFilters>>>({});
   const reportFilters = useCallback((t: Tab, f: BrowseFilters) => setTabFilters((prev) => ({ ...prev, [t]: f })), []);
   const initialFor = (t: Tab) => (fromUrl.tab === t ? fromUrl.filters : undefined);
+
+  // Once who's looking is known, every tab's first page is loaded in the background (the one being viewed is already
+  // on its way, and isn't asked for twice), so switching tabs shows its trips at once.
+  const uid = firebaseUser?.uid ?? null;
+  useEffect(() => {
+    if (authLoading) return;
+    const timer = setTimeout(() => {
+      for (const t of ["suggested", "collections", "curated", "community"] as const) warmBrowseTab(uid, t);
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [authLoading, uid]);
 
   // Keep what's looked at in the URL: the tab, the search, and the open tab's filters (or collection).
   useEffect(() => {

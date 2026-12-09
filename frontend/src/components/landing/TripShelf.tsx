@@ -7,6 +7,7 @@ import { STYLES, createTripUrl, type StyleFilter, type TripFilters } from "@/com
 import { useAuth } from "@/context/AuthContext";
 import { browseSuggested, browseTripsPage, listBrowseTrips, type BrowseTrip } from "@/lib/api";
 import { routes } from "@/lib/routes";
+import { useTripPreviewPrefetch } from "@/lib/tripPreviewPrefetch";
 import PlaceAndPrice from "@/components/browse/TripPrice";
 import { isCurated, tripRegions } from "@/lib/browseFilters";
 import { getDefaultTripPhoto } from "@/lib/defaultTripPhotos";
@@ -104,9 +105,11 @@ function tripDays(trip: BrowseTrip): number {
 function CommunityPostcard({ trip, index }: { trip: BrowseTrip; index: number }) {
   const days = tripDays(trip);
   const curated = isCurated(trip);
+  const { firebaseUser } = useAuth();
+  const prefetch = useTripPreviewPrefetch(trip.id, Boolean(firebaseUser));
   return (
     <li className="lp-post" data-post style={{ "--lp-i": index } as React.CSSProperties}>
-      <Link className="lp-post-link" href={routes.tripPreview(trip.id)} draggable={false}>
+      <Link className="lp-post-link" href={routes.tripPreview(trip.id)} draggable={false} {...prefetch}>
         <div className="lp-post-photo">
           {/* A trip's own photo can come from any host, so a plain img rather than next/image. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}

@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 
 import SuggestedTripCard, { SuggestedTripCardSkeleton } from "@/components/browse/SuggestedTripCard";
 import { Button } from "@/components/ui";
-import { browseCollections, browseTripsPage, type BrowseTrip } from "@/lib/api";
+import { browseTripsPage, type BrowseTrip } from "@/lib/api";
+import { loadCollections, peekCollections } from "@/lib/browseLoaders";
 import {
   COLLECTIONS,
   collectionById,
@@ -158,7 +159,11 @@ export default function Collections({ query, open, onOpen }: {
   onOpen: (id: string | null) => void;
 }) {
   // Every row in one request (GET /trips/browse/collections), the empty ones already left out.
-  const [rows, setRows] = useState<Record<string, { items: BrowseTrip[]; more: boolean }> | null>(null);
+  // As last loaded in this tab (Back from a trip): drawn at once, then asked for again below.
+  const [rows, setRows] = useState<Record<string, { items: BrowseTrip[]; more: boolean }> | null>(() => {
+    const kept = peekCollections(query);
+    return kept ? Object.fromEntries(kept.collections.map((c) => [c.id, { items: c.items, more: c.more }])) : null;
+  });
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const latest = useRef(0);
@@ -166,7 +171,7 @@ export default function Collections({ query, open, onOpen }: {
   useEffect(() => {
     if (open) return; // a collection opened whole loads its own trips
     const request = ++latest.current;
-    browseCollections(query)
+    loadCollections(query)
       .then((res) => {
         if (request !== latest.current) return;
         setRows(Object.fromEntries(res.collections.map((c) => [c.id, { items: c.items, more: c.more }])));
