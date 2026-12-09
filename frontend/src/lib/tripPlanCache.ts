@@ -11,6 +11,8 @@
  */
 
 import {
+  getTripHotels,
+  getTripStayHotels,
   getTripWorkspace,
   type BudgetSummary,
   type PlanDay,
@@ -195,6 +197,26 @@ export function forgetSharedTripWorkspace(tripId: string): void {
   });
 }
 
+// Trips whose hotels this tab has started looking for ahead of the planner: once each.
+const hotelsPrefetched = new Set<string>();
+
+/**
+ * Start a trip's hotel search before the planner asks for it, so its hotels are found (and stored with the trip) by
+ * the time it shows them: a road trip's, or a trip to several destinations', for each place the plan sleeps (it
+ * needs the plan); one destination's otherwise. The planner's own ask then reads them, or joins the search still
+ * running. `enabled`: the traveler has hotel suggestions on (the trip's setting, else their profile's). Never throws.
+ */
+export function prefetchTripHotels(trip: TripResponse, enabled: boolean): void {
+  if (!enabled || hotelsPrefetched.has(trip.id)) return;
+  hotelsPrefetched.add(trip.id);
+  const perStay = trip.tripType === "road_trip" || (trip.tripType === "destination" && (trip.additionalStops?.length ?? 0) > 0);
+  try {
+    void (perStay ? getTripStayHotels(trip.id) : getTripHotels(trip.id)).catch(() => hotelsPrefetched.delete(trip.id));
+  } catch {
+    hotelsPrefetched.delete(trip.id);
+  }
+}
+
 const prefetching = new Map<string, Promise<void>>();
 // Trips this tab found with no plan yet: looked up once, not on every hover (each lookup is a full workspace read).
 const prefetchedWithoutPlan = new Set<string>();
@@ -217,6 +239,11 @@ export function prefetchTripWorkspace(tripId: string): Promise<void> {
       const { trip, plan, route } = workspace;
       if (plan.days && plan.days.length > 0) {
         if (!readSharedTripWorkspace(tripId)) saveSharedTripWorkspace(tripId, workspaceFromPlan(trip, plan, route ?? null));
+        // One destination's hotels were looked for with the workspace; each stay's need the plan, which is here now.
+        const perStay = trip.tripType === "road_trip" || (trip.additionalStops?.length ?? 0) > 0;
+        if (perStay && trip.preferences?.suggestHotels !== false && !trip.stayHotels) {
+          prefetchTripHotels(trip, true);
+        }
       } else {
         prefetchedWithoutPlan.add(tripId);
       }

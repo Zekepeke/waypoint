@@ -2,7 +2,9 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import VersionHistoryPanel, { formatVersionTime, versionSummary } from "@/components/planning/VersionHistoryPanel";
+import VersionHistoryPanel, {
+  forgetTripVersions, formatVersionTime, prefetchTripVersions, versionSummary,
+} from "@/components/planning/VersionHistoryPanel";
 import { ApiError, type TripVersion } from "@/lib/api";
 
 const api = vi.hoisted(() => ({ getTripVersions: vi.fn() }));
@@ -18,6 +20,7 @@ const versions: TripVersion[] = [
 ];
 
 beforeEach(() => {
+  forgetTripVersions();
   api.getTripVersions.mockReset();
   api.getTripVersions.mockResolvedValue(versions);
 });
@@ -71,5 +74,14 @@ describe("versionSummary", () => {
 
   it("says something for an edit with no summary", () => {
     expect(versionSummary({ version: 2, summary: [] }, [])).toEqual(["Edited the trip"]);
+  });
+
+  it("shows a list loaded ahead (the trip menu opened) at once, and reads it only once", async () => {
+    prefetchTripVersions("t1", 7);
+    await vi.waitFor(() => expect(api.getTripVersions).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    render(<VersionHistoryPanel tripId="t1" tripVersion={7} onPreview={vi.fn()} />);
+    expect(screen.getByRole("list", { name: "Versions" })).toBeInTheDocument(); // no loading state
+    expect(api.getTripVersions).toHaveBeenCalledTimes(1);
   });
 });

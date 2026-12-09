@@ -5,6 +5,53 @@ import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui";
 import { ApiError, getTripVersions, type TripVersion } from "@/lib/api";
 
+// The version list by trip and the trip version it was read at (a new edit is a new version, so a new list), and
+// the reads on their way: the panel shows a list it has at once, and the trip menu starts one before it's opened.
+type KeptVersions = { at: number | undefined; list?: TripVersion[]; pending?: Promise<TripVersion[]> };
+const keptVersions = new Map<string, KeptVersions>();
+
+/** The version list read at this trip version, if this tab has it. */
+function peekTripVersions(tripId: string, tripVersion: number | undefined): TripVersion[] | null {
+  const kept = keptVersions.get(tripId);
+  return kept && kept.at === tripVersion && kept.list ? kept.list : null;
+}
+
+/** The version list at this trip version: the one kept or on its way, else read now (and kept). */
+function loadTripVersions(tripId: string, tripVersion: number | undefined): Promise<TripVersion[]> {
+  const kept = keptVersions.get(tripId);
+  if (kept && kept.at === tripVersion) {
+    if (kept.list) return Promise.resolve(kept.list);
+    if (kept.pending) return kept.pending;
+  }
+  const entry: KeptVersions = { at: tripVersion };
+  entry.pending = getTripVersions(tripId).then(
+    (list) => {
+      if (keptVersions.get(tripId) === entry) keptVersions.set(tripId, { at: tripVersion, list });
+      return list;
+    },
+    (err: unknown) => {
+      if (keptVersions.get(tripId) === entry) keptVersions.delete(tripId);
+      throw err;
+    },
+  );
+  keptVersions.set(tripId, entry);
+  return entry.pending;
+}
+
+/** Start reading the version list before the panel opens (the trip menu was opened). Never throws. */
+export function prefetchTripVersions(tripId: string, tripVersion: number | undefined): void {
+  try {
+    loadTripVersions(tripId, tripVersion).catch(() => {});
+  } catch {
+    // The panel loads it itself
+  }
+}
+
+/** Forget every kept list (tests). */
+export function forgetTripVersions(): void {
+  keptVersions.clear();
+}
+
 interface VersionHistoryPanelProps {
   tripId: string;
   /** The trip's version on screen: the list loads again when someone changes the trip. */
@@ -45,7 +92,8 @@ export function versionSummary(version: TripVersion, all: TripVersion[]): string
 /** Every version of the trip, newest first, each with who made it, when and what it changed; an earlier one can be
  * previewed on the planner, and restored from there. Owners and editors only. */
 export default function VersionHistoryPanel({ tripId, tripVersion, previewingVersion, onPreview }: VersionHistoryPanelProps) {
-  const [versions, setVersions] = useState<TripVersion[] | null>(null);
+  // The list as read at this trip version (opened before, or started from the trip menu): drawn at once.
+  const [versions, setVersions] = useState<TripVersion[] | null>(() => peekTripVersions(tripId, tripVersion));
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -60,7 +108,7 @@ export default function VersionHistoryPanel({ tripId, tripVersion, previewingVer
   // When the panel opens, and again when the trip changes under it (an edit here, or another member's).
   useEffect(() => {
     let cancelled = false;
-    getTripVersions(tripId)
+    loadTripVersions(tripId, tripVersion)
       .then((listing) => {
         if (!cancelled) {
           setVersions(listing);

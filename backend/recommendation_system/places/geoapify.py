@@ -39,6 +39,15 @@ AUTOCOMPLETE_TIMEOUT_S = 8.0
 SAME_PLACE_M = 300  # must-visit search: same name this close is the same place
 
 
+def _match_share(name: str, wanted: list[str]) -> float:
+    """How much of what was typed (its words, plain) a name matches: a typed word matches a word of the name that
+    starts with it, or that it starts with."""
+    if not wanted:
+        return 0.0
+    words = _plain(name).split()
+    return sum(1 for w in wanted if any(word.startswith(w) or w.startswith(word) for word in words)) / len(wanted)
+
+
 def _plain(text: str) -> str:
     """Lowercase without accents: "Sagrada Família" and "Sagrada Familia" are the same name."""
     return "".join(c for c in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(c)).strip()
@@ -229,14 +238,16 @@ class GeoapifyClient:
         Geoapify's plain search prefers areas: "Sagrada Familia" finds two neighborhoods of that name in Manresa
         and not the basilica. So sights and businesses (type=amenity) are asked for too, at the same time, and
         listed first; a place found twice, or named the same within SAME_PLACE_M of one listed already (a metro
-        stop named after the sight), is listed once."""
+        stop named after the sight), is listed once. The other request is autocomplete rather than plain search:
+        the picker searches as the traveler types, and plain search matches only whole words ("sydney opera h"
+        finds Sydney Hospital, not the Opera House), where autocomplete finishes the last one. Same cost."""
         params: dict[str, Any] = {"text": query, "limit": 10}
         if bounds is not None:
             params["filter"] = rect_filter(bounds)
         elif near is not None:
             params["bias"] = f"proximity:{near.lng},{near.lat}"
         sights, anything = await asyncio.gather(self._get_json("/v1/geocode/search", {**params, "type": "amenity"}),
-                                                self._get_json("/v1/geocode/search", params),
+                                                self._get_json("/v1/geocode/autocomplete", params),
                                                 return_exceptions=True)
         if isinstance(sights, BaseException) and isinstance(anything, BaseException):
             raise anything
@@ -250,6 +261,10 @@ class GeoapifyClient:
                        for p in places):
                     continue
                 places.append(place)
+        # The two answers together, best match for what was typed first (sights still ahead of the rest on a tie):
+        # "sydney opera h" puts Sydney Opera House ahead of the sights that only say Sydney.
+        wanted = _plain(query).split()
+        places.sort(key=lambda p: -_match_share(p.name, wanted))
         return places
 
     def _search_results(self, data: dict[str, Any], query: str) -> list[Place]:
@@ -259,10 +274,8 @@ class GeoapifyClient:
 
         def best_first(feature: dict[str, Any]) -> tuple[float, float]:
             props = feature.get("properties") or {}
-            words = _plain(str(props.get("name") or "")).split()
-            matched = sum(1 for w in wanted if any(word.startswith(w) or w.startswith(word) for word in words))
             importance = float(((props.get("rank") or {}).get("importance")) or 0.0)
-            return (-(matched / len(wanted) if wanted else 0.0), -importance)
+            return (-_match_share(str(props.get("name") or ""), wanted), -importance)
 
         places: list[Place] = []
         for feature in sorted(data.get("features") or [], key=best_first):

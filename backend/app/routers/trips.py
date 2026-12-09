@@ -101,6 +101,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# How long GET /trips/{id}/workspace waits for a trip's first hotel options before answering without them.
+WORKSPACE_HOTELS_BUDGET_S = 1.0
+# Hotel searches the workspace stopped waiting for, kept referenced until they finish and store their options.
+_background_hotel_searches: set["asyncio.Future[Optional[HotelSearchResponse]]"] = set()
+
 router = APIRouter(prefix="/trips", tags=["trips"], dependencies=[Depends(refuse_ended_trip_edits)])  # an ended trip takes no edits
 
 
@@ -1868,9 +1873,7 @@ async def get_trip_workspace(
             route_task.cancel()
 
     if hotels_task is not None:
-        hotel_resp = await hotels_task
-        if hotel_resp is not None:
-            trip.hotel_options = hotel_resp
+        def keep_hotels(hotel_resp: HotelSearchResponse) -> None:
             asyncio.create_task(
                 asyncio.to_thread(
                     lambda: db.collection("trips").document(trip_id).set(
@@ -1879,6 +1882,35 @@ async def get_trip_workspace(
                     )
                 )
             )
+
+        # The trip and its plan don't wait on a slow hotel search (providers can take several seconds): past the
+        # budget the page gets them without hotels, and asks GET /trips/{id}/hotels itself, which joins this search
+        # (HotelService shares one running). The search goes on and its options are stored with the trip.
+        await asyncio.wait({hotels_task}, timeout=WORKSPACE_HOTELS_BUDGET_S)
+        if hotels_task.done():
+            hotel_resp = hotels_task.result()
+            if hotel_resp is not None:
+                trip.hotel_options = hotel_resp
+                keep_hotels(hotel_resp)
+        else:
+            _background_hotel_searches.add(hotels_task)
+
+            def keep_unless_stored(found: HotelSearchResponse) -> None:
+                # The page's own lookup (GET /trips/{id}/hotels) may have stored its options meanwhile: those stay.
+                # A trip deleted meanwhile isn't written back into being.
+                ref = db.collection("trips").document(trip_id)
+                snap = ref.get(["hotelOptions"])
+                if snap.exists and not (snap.to_dict() or {}).get("hotelOptions"):
+                    ref.set({"hotelOptions": found.model_dump(by_alias=True, mode="json")}, merge=True)
+
+            def finished(task: "asyncio.Future[Optional[HotelSearchResponse]]") -> None:
+                _background_hotel_searches.discard(task)
+                if not task.cancelled() and task.exception() is None and (found := task.result()) is not None:
+                    stored = asyncio.ensure_future(asyncio.to_thread(keep_unless_stored, found))
+                    _background_hotel_searches.add(stored)
+                    stored.add_done_callback(_background_hotel_searches.discard)
+
+            hotels_task.add_done_callback(finished)
 
     if trip.hotel_options is not None and trip.excluded_locations:  # only the response drops them; the stored ones stay
         trip = trip.model_copy(update={"hotel_options": drop_excluded_hotels(

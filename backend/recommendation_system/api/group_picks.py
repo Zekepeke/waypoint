@@ -14,6 +14,7 @@ such a place is found again by name near where the suggestion is, and stored und
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import unicodedata
 from dataclasses import dataclass
@@ -44,7 +45,7 @@ from recommendation_system.config import RecommenderConfig
 from recommendation_system.domain import LatLng, Place
 from recommendation_system.places import PlacesClient
 from recommendation_system.schemas import MustVisitInput
-from recommendation_system.search.must_visit import build_trip_area, check_on_trip, load_must_visits
+from recommendation_system.search.must_visit import TripArea, build_trip_area, check_on_trip, load_must_visits
 from scheduling.trip_input_adapter import trip_json_to_generate_request
 
 logger = logging.getLogger(__name__)
@@ -61,10 +62,18 @@ async def load_new_must_visits(
     if not places:
         return {}
     request = trip_json_to_generate_request({**trip.model_dump(by_alias=True), "mustVisit": []})
-    area = await build_trip_area(request.trip_type, request.stops, request.round_trip,
-                                 request.preferences.detour_km, client, config)
-    loaded = await load_must_visits([MustVisitInput(place_id=m.place_id, name=m.name) for m in places],
-                                    client, config, [])
+    # The trip's area and the places don't depend on each other: looked up side by side. A failure is raised as it
+    # was when they ran one after the other (the area's first).
+    area, loaded = await asyncio.gather(
+        build_trip_area(request.trip_type, request.stops, request.round_trip, request.preferences.detour_km,
+                        client, config),
+        load_must_visits([MustVisitInput(place_id=m.place_id, name=m.name) for m in places], client, config, []),
+        return_exceptions=True,
+    )
+    for result in (area, loaded):
+        if isinstance(result, BaseException):
+            raise result
+    assert isinstance(area, TripArea) and isinstance(loaded, list)
     check_on_trip(loaded, area, config)
     # Stored under the id it was picked by (its OSM element), which place lookups resolve again.
     return {
@@ -150,15 +159,31 @@ async def add_if_majority(
         return GroupPick(error=f"{label} has a majority, but couldn't be added to the must-visit places.")
     try:
         places_window.hit(f"user:{caller.uid}", get_settings().places_requests_per_minute)  # it spends place lookups
-        await service.wait_for_pending_save(trip.id)  # a generation still saving bumps the version first
-        place = await _load(trip, place_id, name, near, client, config)
+        # A generation still saving bumps the version first: waited for while the place is looked up (neither needs
+        # the other), and before anything is written.
+        saved, loaded = await asyncio.gather(service.wait_for_pending_save(trip.id),
+                                             _load(trip, place_id, name, near, client, config),
+                                             return_exceptions=True)
+        if isinstance(loaded, BaseException):
+            raise loaded
+        if isinstance(saved, BaseException):  # never raises, but a gather result is typed as if it could
+            raise saved
+        place = loaded
         doc = {**trips_repo.must_visit_doc(place, caller, datetime.now(timezone.utc)), "addedByVote": True}
-        try:
-            updated = await run_in_threadpool(
-                trips_repo.add_must_visit, db, trip.id, doc, caller.uid, config.must_visit.max_places)
-        except MustVisitExists:
+        # The place onto the list and the vote marked as having put it there, side by side (separate documents).
+        added_to, marked = await asyncio.gather(
+            run_in_threadpool(trips_repo.add_must_visit, db, trip.id, doc, caller.uid, config.must_visit.max_places),
+            run_in_threadpool(votes_repo.mark_picked, db, trip.id, place_id, place.place_id),
+            return_exceptions=True,
+        )
+        if isinstance(marked, BaseException):
+            raise marked
+        if isinstance(added_to, MustVisitExists):
             updated = None  # someone added it already (by hand, or a vote cast at the same moment)
-        await run_in_threadpool(votes_repo.mark_picked, db, trip.id, place_id, place.place_id)
+        elif isinstance(added_to, BaseException):
+            raise added_to
+        else:
+            updated = added_to
         added = next((m for m in updated.must_visit if m.id == doc["id"]), None) if updated else None
         return GroupPick(added=added)
     except (MustVisitNotFound, MustVisitOutsideTrip, MustVisitIsArea, MustVisitTooMany) as err:

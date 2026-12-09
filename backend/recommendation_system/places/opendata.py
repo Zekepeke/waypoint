@@ -46,6 +46,10 @@ SEARCH_CACHE_TTL_S = 24 * 3600
 # Place and landmark searches are kept a week: what's in a city changes slowly, and each one asked again costs credits.
 PLACE_SEARCH_CACHE_TTL_S = 7 * 24 * 3600
 _search_cache: TTLCache[list[Place]] = TTLCache(PLACE_SEARCH_CACHE_TTL_S, max_items=2000)
+# A must-visit search Geoapify answered because Photon was down or slow: kept only briefly (and never stored), so the
+# usual answer comes back once Photon does instead of the stand-in's being kept for a week.
+FALLBACK_SEARCH_CACHE_TTL_S = 10 * 60
+_fallback_search_cache: TTLCache[list[Place]] = TTLCache(FALLBACK_SEARCH_CACHE_TTL_S, max_items=500)
 _area_cache: TTLCache[list[ResolvedStop]] = TTLCache(SEARCH_CACHE_TTL_S, max_items=500)  # stops, departure cities
 # Driving routes, shared across requests: creating a road trip checks its legs, generating it routes it, and the
 # plan page draws it, all over the same stops. An empty list remembers that there's no drivable route.
@@ -389,24 +393,30 @@ class OpenDataPlacesClient:
             places = [place_from_dict(d) for d in stored]
             _search_cache.put(key, _copies(places))
             return places
-        places = await self._search_places(query, bounds, near)
+        if (hit := _fallback_search_cache.get(key)) is not None:
+            return _copies(hit)
+        places, fell_back = await self._search_places(query, bounds, near)
+        if fell_back:
+            _fallback_search_cache.put(key, _copies(places))
+            return places
         _search_cache.put(key, _copies(places))
         self._keep(key, "places", [place_to_dict(p) for p in places])
         return places
 
     async def _search_places(
         self, query: str, bounds: Optional[tuple[LatLng, LatLng]], near: Optional[LatLng],
-    ) -> list[Place]:
+    ) -> tuple[list[Place], bool]:
+        """The places found, and whether Geoapify answered in Photon's place (a stand-in, not kept for long)."""
         if not photon_available():
-            return await self.geoapify.search_places(query, bounds, near)
+            return await self.geoapify.search_places(query, bounds, near), True
         photon = asyncio.create_task(self.photon.search_places(query, bounds, near))
         # Photon failed recently: try it, but ask Geoapify at the same time instead of waiting for it first.
         await asyncio.wait({photon}, timeout=0 if photon_unreliable() else PHOTON_HEDGE_S)
         if photon.done() and photon.exception() is None:
-            return photon.result()
+            return photon.result(), False
         if photon.done():
             logger.warning("Photon unavailable for a must-visit search; falling back to Geoapify")
-            return await self.geoapify.search_places(query, bounds, near)
+            return await self.geoapify.search_places(query, bounds, near), True
         # Photon is slow today: ask Geoapify too and take the first answer.
         geoapify = asyncio.create_task(self.geoapify.search_places(query, bounds, near))
         pending: set[asyncio.Task[list[Place]]] = {photon, geoapify}
@@ -417,7 +427,7 @@ class OpenDataPlacesClient:
                 if task.exception() is None:
                     for other in pending:
                         other.cancel()
-                    return task.result()
+                    return task.result(), task is geoapify
                 failure = task.exception()
         assert failure is not None
         raise failure

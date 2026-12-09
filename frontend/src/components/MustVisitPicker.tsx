@@ -88,6 +88,22 @@ function earlierResult(context: MustVisitTripContext, key: string): MustVisitSea
 }
 
 /**
+ * A search's answer, keeping the places found a moment ago for the start of the text that still match all of it:
+ * places services answer a half-typed word unevenly ("sydney opera" finds Sydney Opera House, "sydney opera h" may
+ * not), and a place shouldn't vanish from the list as the traveler types more of its name. What matches everything
+ * typed comes first, then the rest of the answer.
+ */
+function withEarlierMatches(context: MustVisitTripContext, key: string, found: MustVisitSearchResult): MustVisitSearchResult {
+  const earlier = earlierResult(context, key);
+  const known = new Set(found.items.map((option) => option.placeId));
+  const kept = (earlier?.items ?? []).filter((option) => !known.has(option.placeId));
+  const matching = found.items.filter((option) => stillMatches(option, key));
+  if (kept.length === 0 && matching.length === found.items.length) return found;
+  const rest = found.items.filter((option) => !stillMatches(option, key));
+  return { ...found, items: [...matching, ...kept, ...rest] };
+}
+
+/**
  * Search for specific places (sights, restaurants, parks...) the trip must include. Only places on the
  * trip can be picked; matches elsewhere are listed with the reason they don't fit. Searches as the traveler
  * types (shortly after they pause); Enter picks the top match for exactly what was typed.
@@ -175,7 +191,7 @@ export function MustVisitPicker({
     const controller = new AbortController();
     requestRef.current = controller;
     try {
-      const found = await searchMustVisitPlaces(context, key, undefined, controller.signal);
+      const found = withEarlierMatches(context, key, await searchMustVisitPlaces(context, key, undefined, controller.signal));
       searchedMustVisits.set(cacheKey(context, key), found);
       if (controller.signal.aborted || currentKeyRef.current !== key) return;
       requestRef.current = null;

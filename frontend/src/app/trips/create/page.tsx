@@ -35,7 +35,7 @@ import {
 } from "@/components/LocationPicker";
 import { Button, Input } from "@/components/ui";
 import { MustVisitPicker } from "@/components/MustVisitPicker";
-import { saveSharedTripWorkspace, workspaceFromPlan } from "@/lib/tripPlanCache";
+import { prefetchTripHotels, saveSharedTripWorkspace, workspaceFromPlan } from "@/lib/tripPlanCache";
 import TripCreationProgress, { type CreationStage } from "@/components/TripCreationProgress";
 import { OFF_PATH_LIMITS, buildRecommenderStops, clampOffPathKm, convertDetourToKm } from "@/lib/tripAdapter";
 import OffPathDistanceField from "@/components/OffPathDistanceField";
@@ -1304,6 +1304,8 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
     setCreationStage("planning");
     const { plan } = await generateAndGetPlan(tripId, token);
     saveSharedTripWorkspace(tripId, workspaceFromPlan(updated, plan));
+    // Its hotels are looked for now, while the planner opens, instead of once it has.
+    prefetchTripHotels(updated, (updated.preferences?.suggestHotels ?? profile?.preferences?.suggestHotels) !== false);
     persistTripDatesToStorage(tripId, departureDate, returnDate);
     setCreationStage("opening");
     router.push(`/trip-planning?id=${encodeURIComponent(tripId)}`);
@@ -1735,6 +1737,8 @@ function isVerifiedPlace(place: VerifiedPlace | null | undefined): boolean {
       try {
         const { plan } = await generateAndGetPlan(tripId, token);
         saveSharedTripWorkspace(tripId, workspaceFromPlan(created, plan));
+        // Its hotels are looked for now, while the planner opens, instead of once it has.
+        prefetchTripHotels(created, (created.preferences?.suggestHotels ?? profile?.preferences?.suggestHotels) !== false);
       } catch (genErr: unknown) {
         try {
           await deleteTrip(tripId, token);

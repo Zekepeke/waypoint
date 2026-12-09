@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from itertools import zip_longest
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query
@@ -144,6 +145,19 @@ async def _trip_area(ctx: MustVisitTripContext, client: PlacesClient, config: Re
     return await build_trip_area(ctx.trip_type, ctx.stops, ctx.round_trip, ctx.detour_km, client, config)
 
 
+def _destination_boxes(area: TripArea) -> list[tuple[LatLng, LatLng]]:
+    """Each destination's own search box on a trip to more than one (none otherwise: the trip's one box is used)."""
+    if area.trip_type != "destination" or len(area.stops) < 2:
+        return []
+    boxes = [b for s in area.stops if (b := area.must_visit_bounds(s)) is not None]
+    return boxes if len(boxes) == len(area.stops) else []
+
+
+def _in_turn(lists: list[list[Place]]) -> list[Place]:
+    """The lists' places taken in turn (each one's first, then each one's second...)."""
+    return [place for rank in zip_longest(*lists) for place in rank if place is not None]
+
+
 def _sort_results(
     places: list[Place], area: TripArea, config: RecommenderConfig,
     items: list[MustVisitOption], outside: list[MustVisitOutside], seen: set[str],
@@ -185,12 +199,19 @@ async def search_must_visit(
     # In the trip's box, and anywhere (ranked toward the trip) at the same time: the second finds the place
     # the traveler likely meant when it's off the trip ("Santa Monica Pier" on a Texas drive), so it can be
     # explained instead of only showing whatever in the box shares its name.
-    inside, anywhere = await asyncio.gather(client.search_places(body.q, area.search_bounds()),
+    # A trip to several destinations is searched in each one's own box: one box around all of them (Dallas and
+    # Sydney) is half the world, where a search's few results can all be elsewhere ("opera house" found in Hanoi and
+    # Paris, not Sydney). Each destination's best matches come first, taken in turn.
+    boxes = _destination_boxes(area) or [area.search_bounds()]
+    *found, anywhere = await asyncio.gather(*(client.search_places(body.q, box) for box in boxes),
                                             client.search_places(body.q, None, near=area.center),
                                             return_exceptions=True)
-    if isinstance(inside, BaseException):
-        raise inside
-    _sort_results(inside, area, config, items, outside, seen)
+    lists = [f for f in found if not isinstance(f, BaseException)]
+    if not lists:
+        failure = found[0]
+        assert isinstance(failure, BaseException)
+        raise failure
+    _sort_results(_in_turn(lists), area, config, items, outside, seen)
     if not isinstance(anywhere, BaseException):
         _sort_results(anywhere, area, config, items, outside, seen)
     return MustVisitSearchResponse(items=items[:limit], outside=outside[:limit])

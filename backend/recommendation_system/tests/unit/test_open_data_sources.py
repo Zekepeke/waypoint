@@ -24,6 +24,7 @@ Handler = Callable[[httpx.Request], httpx.Response]
 def _fresh_autocomplete_cache() -> None:
     opendata._autocomplete_cache.clear()
     opendata._search_cache.clear()
+    opendata._fallback_search_cache.clear()
     opendata._area_cache.clear()
 
 
@@ -561,10 +562,12 @@ def test_must_visit_search_asks_photon_inside_the_trip_box(config):
 
 
 def test_must_visit_search_falls_back_to_geoapify_geocoding(config):
+    paths: list[str] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "photon.komoot.io":
             return httpx.Response(503)
-        assert request.url.path == "/v1/geocode/search"
+        paths.append(request.url.path)
         assert request.url.params["filter"] == "rect:2.05,41.31,2.23,41.47"
         return httpx.Response(200, json={"features": [
             {"properties": {"name": "Sagrada Família", "lat": 41.4036, "lon": 2.1744, "result_type": "amenity",
@@ -575,6 +578,42 @@ def test_must_visit_search_falls_back_to_geoapify_geocoding(config):
 
     places = asyncio.run(_client(config, handler).search_places("sagrada", (LatLng(41.31, 2.05), LatLng(41.47, 2.23))))
     assert [(p.id, p.area) for p in places] == [("osm_W23762981", False), ("51bcn", True)]
+    # Sights by plain search, and the rest by autocomplete, which finishes a half-typed last word.
+    assert sorted(paths) == ["/v1/geocode/autocomplete", "/v1/geocode/search"]
+
+
+def test_a_must_visit_search_geoapify_answered_for_photon_is_kept_briefly_and_not_stored(config, monkeypatch):
+    from recommendation_system.places import photon as photon_module
+
+    photon_up = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "photon.komoot.io":
+            if not photon_up:
+                return httpx.Response(503)
+            return httpx.Response(200, json={"features": [{
+                "geometry": {"coordinates": [2.1744, 41.4036]},
+                "properties": {"osm_type": "W", "osm_id": 23762981, "name": "Sagrada Família",
+                               "osm_key": "amenity", "osm_value": "place_of_worship"}}]})
+        return httpx.Response(200, json={"features": [
+            {"properties": {"name": "Sagrada Família School", "lat": 41.40, "lon": 2.17, "result_type": "amenity",
+                            "place_id": "51school"}}]})
+
+    client = _client(config, handler)
+    kept: list[object] = []
+    monkeypatch.setattr(client, "_keep", lambda *args, **kwargs: kept.append(args))
+    box = (LatLng(41.31, 2.05), LatLng(41.47, 2.23))
+    first = asyncio.run(client.search_places("sagrada", box))
+    assert [p.name for p in first] == ["Sagrada Família School"]
+    assert kept == []  # the stand-in isn't stored for the week
+    # Within the next few minutes it's answered from memory; after them, Photon's answer is asked for again.
+    assert [p.name for p in asyncio.run(client.search_places("sagrada", box))] == ["Sagrada Família School"]
+    opendata._fallback_search_cache.clear()
+    photon_up = True
+    photon_module.reset_availability()  # its outage is over
+    assert "Sagrada Família" in [p.name for p in asyncio.run(client.search_places("sagrada", box))]
+    assert len(kept) == 1
+    photon_module.reset_availability()
 
 
 def test_must_visit_details_load_any_named_place_by_its_osm_id(config):

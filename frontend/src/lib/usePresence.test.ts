@@ -54,7 +54,7 @@ describe("usePresence", () => {
     expect(snapshotNext).toBeNull();
   });
 
-  it("writes only its own presence doc, with only lastSeen, on mount and every 30 seconds", async () => {
+  it("writes only its own presence doc, with only lastSeen, on mount and every heartbeat", async () => {
     await mount();
     expect(setDoc).toHaveBeenCalledWith("trips/trip-1/presence/me", { lastSeen: "SERVER_TIME" });
     expect(setDoc).toHaveBeenCalledTimes(1);
@@ -64,10 +64,11 @@ describe("usePresence", () => {
     expect(setDoc).toHaveBeenCalledTimes(3);
   });
 
-  it("pauses while the tab is hidden and writes again when it is visible", async () => {
+  it("leaves while the tab is hidden (its doc deleted, so the others see it at once) and is back when it's visible", async () => {
     await mount();
     setVisibility("hidden");
     expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(deleteDoc).toHaveBeenCalledWith("trips/trip-1/presence/me");
     await advance(HEARTBEAT_MS * 3);
     expect(setDoc).toHaveBeenCalledTimes(1);
     setVisibility("visible");
@@ -84,14 +85,16 @@ describe("usePresence", () => {
     expect(unsubscribe).toHaveBeenCalled();
   });
 
-  it("reports others seen in the last minute, never me, and drops them as they go stale", async () => {
+  it("reports others seen within FRESH_MS, never me, and drops each within a sweep of going stale", async () => {
     const hook = await mount();
     act(() => snapshotNext!(snapshot({ me: NOW, ana: NOW - 5_000, bo: NOW - 20_000, old: NOW - FRESH_MS - 1_000 })));
     expect(hook.result.current).toEqual(["ana", "bo"]);
 
-    await advance(SWEEP_MS * 3); // 30s on: bo is 50s old, ana 35s
+    await advance(FRESH_MS - 20_000); // bo's last heartbeat is just FRESH_MS old: still here
     expect(hook.result.current).toEqual(["ana", "bo"]);
-    await advance(SWEEP_MS * 3); // 60s on: no new snapshot, both are past a minute
+    await advance(SWEEP_MS); // past it: bo drops off without a new snapshot; ana is still fresh
+    expect(hook.result.current).toEqual(["ana"]);
+    await advance(15_000 + SWEEP_MS); // and ana too
     expect(hook.result.current).toEqual([]);
   });
 

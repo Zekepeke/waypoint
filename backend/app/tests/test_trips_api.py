@@ -1830,3 +1830,47 @@ def test_a_trip_without_hotels_gets_its_first_options_only_for_its_members(monke
         assert calls == (["Lisbon"] if searched else [])
     finally:
         app.dependency_overrides.clear()
+
+
+def test_the_workspace_doesnt_wait_on_a_slow_first_hotel_search(monkeypatch):
+    """The trip and its plan come back once the hotel budget is up; the search goes on (the page asks for its hotels
+    itself, and joins it). One that answers within the budget still comes with the workspace."""
+    import asyncio
+    import time
+
+    from app.rate_limit import limit_places_optional
+    from app.schemas.hotels import HotelOption, HotelSearchResponse
+    from recommendation_system.schemas import TripPlanResponse
+
+    trip = _workspace_trip("destination", "ws-owner").model_copy(update={"primary_destination": "Lisbon"})
+    db = MagicMock()
+    app.dependency_overrides[dependencies.optional_profile] = lambda: make_profile(uid="ws-owner")
+    app.dependency_overrides[limit_places_optional] = lambda: make_profile(uid="ws-owner")
+    app.dependency_overrides[get_db] = lambda: db
+    monkeypatch.setattr("app.repositories.trips.get_trip", lambda _db, _tid: trip)
+    monkeypatch.setattr("app.routers.trips.WORKSPACE_HOTELS_BUDGET_S", 0.05)
+
+    async def plan(db, trip_id, **kwargs):
+        return TripPlanResponse(trip_id=trip_id, status="complete")
+
+    delay = {"s": 2.0}
+    found = HotelSearchResponse(has_hotels=True, options=[HotelOption(
+        id="h1", name="Hotel Lisboa", price_per_night_usd=100.0, total_price_usd=300.0)])
+
+    async def hotels(**kwargs):
+        await asyncio.sleep(delay["s"])
+        return found
+
+    monkeypatch.setattr("recommendation_system.api.service.get_plan_for_trip", plan)
+    monkeypatch.setattr("app.routers.trips.search_destination_hotels", hotels)
+    try:
+        started = time.monotonic()
+        slow = TestClient(app).get("/trips/trip-ws-1/workspace")
+        assert slow.status_code == 200 and time.monotonic() - started < 1.5
+        assert not (slow.json()["trip"].get("hotelOptions") or {}).get("hasHotels")
+
+        delay["s"] = 0.0
+        quick = TestClient(app).get("/trips/trip-ws-1/workspace")
+        assert quick.json()["trip"]["hotelOptions"]["options"][0]["name"] == "Hotel Lisboa"
+    finally:
+        app.dependency_overrides.clear()

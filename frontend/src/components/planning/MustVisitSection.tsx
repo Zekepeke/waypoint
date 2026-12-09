@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { MustVisitPicker } from "@/components/MustVisitPicker";
 import {
@@ -9,6 +9,7 @@ import {
   isTripConflict,
   NOT_YOUR_MUST_VISIT_CODE,
   removeTripMustVisit,
+  warmMustVisitSearch,
   type MustVisitPlace,
   type MustVisitResult,
   type MustVisitTripContext,
@@ -59,8 +60,18 @@ export default function MustVisitSection({
   const [busy, setBusy] = useState<"add" | "remove" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const working = useRef(false);
+  // The first search doesn't wait for the server to work out where the trip is: it's asked to as the section opens.
+  useEffect(() => {
+    if (canEdit && context) warmMustVisitSearch(context);
+  }, [canEdit, context]);
 
-  const list = trip?.mustVisit ?? [];
+  // A place being added: listed at once, while it's saved (taken back off if the save fails).
+  const [adding, setAdding] = useState<MustVisitPlace | null>(null);
+
+  const saved = trip?.mustVisit ?? [];
+  const list = adding && !saved.some((p) => p.placeId === adding.placeId)
+    ? [...saved, { ...adding, addedBy: currentUserId }]
+    : saved;
   const unfit = couldntFit(results, list);
 
   async function run(kind: "add" | "remove", action: () => Promise<TripResponse>, onError: (err: ApiError) => string) {
@@ -82,8 +93,11 @@ export default function MustVisitSection({
   }
 
   function add(place: MustVisitPlace) {
+    if (working.current) return;
+    setAdding(place);
     // A place already on the list comes back as 400 must_visit_exists, whose message names who added it.
-    void run("add", () => addTripMustVisit(tripId, { placeId: place.placeId, name: place.name }), (err) => err.message);
+    void run("add", () => addTripMustVisit(tripId, { placeId: place.placeId, name: place.name }), (err) => err.message)
+      .finally(() => setAdding(null));
   }
 
   function remove(place: MustVisitPlace) {

@@ -328,9 +328,15 @@ def save_current(db: FirestoreClient, trip_id: str) -> None:
 
 # --- reading and restoring ----------------------------------------------------------------------------------------
 
+# A saved version's record without its content (`data`, the whole trip): what the version list shows.
+RECORD_FIELDS = ["version", "by", "byName", "at", "summary", "restoredFrom", "partial"]
+
+
 def list_versions(db: FirestoreClient, trip_id: str) -> list[dict[str, Any]]:
-    """The saved versions, newest first, without their content."""
-    query = history_ref(db.collection(TRIPS).document(trip_id)).order_by("version", direction=firestore.Query.DESCENDING)
+    """The saved versions, newest first, without their content: only the record's fields are read (each version's
+    content is a whole copy of the trip, which the list doesn't need)."""
+    query = (history_ref(db.collection(TRIPS).document(trip_id))
+             .order_by("version", direction=firestore.Query.DESCENDING).select(RECORD_FIELDS))
     return [{k: v for k, v in (snap.to_dict() or {}).items() if k != "data"} for snap in query.stream()]
 
 
