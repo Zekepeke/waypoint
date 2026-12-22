@@ -37,3 +37,4 @@ firebase-debug*.log
 
 # Sprint 3 demo: the demo trip as saved by scripts/reset_demo_trip.py --save
 scripts/.demo-trip-baseline-*.json
+firebase-debug*.log
